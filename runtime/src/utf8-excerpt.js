@@ -1,3 +1,4 @@
+import {isUtf8} from 'node:buffer';
 import {createHash} from 'node:crypto';
 import {types} from 'node:util';
 import {snapshot} from '../../microkernel/src/canonical.js';
@@ -21,7 +22,8 @@ export function compileUtf8Excerpt(rawBytes,rawSelection){
  if(types.isSharedArrayBuffer(backing))deny('excerpt_shared_memory');
  if(length<1||length>UTF8_EXCERPT_MAX_BYTES)deny('excerpt_byte_limit');
  const bytes=Buffer.from(new Uint8Array(backing,offset,length));
- decode(bytes); // Validate the ENTIRE file, including all unselected bytes.
+ // Validate all bytes without allocating a decoded string for the entire file.
+ if(!isUtf8(bytes))deny('excerpt_invalid_utf8');
  const selection=snapshot('utf8-excerpt-selection',rawSelection);
  if(Buffer.byteLength(selection.bytes)>16384)deny('excerpt_selection_limit');
  const s=selection.value;fields(s,['resourceId','provenance','ranges']);

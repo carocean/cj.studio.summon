@@ -24,7 +24,7 @@ test('reject shared memory proxies nonbuffers subclasses and byte cap without ch
  const b=Buffer.from('a');Object.setPrototypeOf(b,Object.create(Buffer.prototype));assert.throws(()=>compileUtf8Excerpt(b,selection([range(0,1)])));
  const max=Buffer.alloc(UTF8_EXCERPT_MAX_BYTES,65);assert.equal(compileUtf8Excerpt(max,selection([range(0,1)])).evidence.rawByteLength,UTF8_EXCERPT_MAX_BYTES);
 });
-test('whole-file decoding rejects invalid unselected UTF8 and no bytes change on failure',()=>{
+test('whole-file validation rejects invalid unselected UTF8 and no bytes change on failure',()=>{
  for(const raw of [Buffer.from([65,0xff]),Buffer.from([65,0xc0,0xaf]),Buffer.from([65,0xed,0xa0,0x80]),Buffer.from([65,0xf0,0x9f]),Buffer.from([0xff,0xfe,65,0])]){
   const copy=Buffer.from(raw);assert.throws(()=>compileUtf8Excerpt(raw,selection([range(0,1)])),/excerpt_invalid_utf8/);assert.deepEqual(raw,copy);
  }
@@ -48,4 +48,17 @@ test('existing reading C1 text and scalar limits apply without truncation',()=>{
 test('raw file identity is distinct from exact compiled excerpt identity',()=>{
  const a=compileUtf8Excerpt(Buffer.from('a!'),selection([range(0,1)])),b=compileUtf8Excerpt(Buffer.from('a?'),selection([range(0,1)]));
  assert.equal(a.resource.contentDigest,b.resource.contentDigest);assert.notEqual(a.evidence.rawSha256,b.evidence.rawSha256);assert.equal(a.evidence.ranges[0].rawSliceSha256,b.evidence.ranges[0].rawSliceSha256);
+});
+
+test('validator rejects malformed unselected tails after a long valid prefix',()=>{
+ const prefix=Buffer.from('甲😀e\u0301\r\n'.repeat(8192));
+ for(const invalid of [[0x80],[0xe0,0x80,0x80],[0xed,0xbf,0xbf],[0xf4,0x90,0x80,0x80],[0xff],[0xf0,0x9f,0x98]]){
+  const raw=Buffer.concat([prefix,Buffer.from(invalid)]),before=hash(raw);
+  assert.throws(()=>compileUtf8Excerpt(raw,selection([range(0,3)])),{code:'excerpt_invalid_utf8'});
+  assert.equal(hash(raw),before);
+ }
+ const raw=Buffer.concat([prefix,Buffer.from('\u{F0000}\u{10FFFF}')]);
+ const {resource,evidence}=compileUtf8Excerpt(raw,selection([range(raw.length-8,raw.length)]));
+ assert.equal(resource.blocks[0].text,'\u{F0000}\u{10FFFF}');
+ assert.equal(evidence.rawSha256,hash(raw));
 });

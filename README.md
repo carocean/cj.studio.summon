@@ -1,5 +1,7 @@
 # cj.studio.summon · 唤起
 
+Runtime v0.1.1: [English release notes](CHANGELOG.md) and [UTF-8 excerpt validation and benchmark](docs/UTF8-EXCERPT-VALIDATION.md).
+
 **当前主线：** 生成式操作系统的入口是 AI 生物，而不是应用目录、固定服务菜单或聊天框。Flutter 默认首页现在只有有眼耳的替身动画，无按钮、文本框或隐藏点击区；业务/输入界面仅按需呈现，旧功能留在独立开发工作台。当前仍是单机 Node.js 微内核与有限确定性原型，尚无通用模型理解、视频语义或默认持续感知。互联网和各模型作为未来可组合的资源，不等于现在已接通。见 [最新产品纠正与下一切片](docs/GENERATIVE-EXPERIENCE.md)、[运行说明](runtime/README.md) 与 [子项目职责](docs/PROJECT-LAYOUT.md)。先单机跑通，不提前拆微服务或依赖ECM。
 
 新增临时双向字幕：实际感知回包绑定当前生物与情境后可显示短字幕，生物字幕和嘴部说话动画由播放器真实状态回调驱动，不把“调用播放”当“已经说出”。默认仍无文字框/聊天列表；当前未验收手机持续采集/实际扬声，未实现真实使用历史小排。见 [最新交互要求与边界](docs/GENERATIVE-EXPERIENCE.md)。
