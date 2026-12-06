@@ -1,10 +1,36 @@
-# Explicit hearing-to-interaction generation
+# Explicit hearing-to-interaction generation · runtime v0.2.0
 
 This optional host path is disabled by default. It is not a replacement for the
 finite-rule scene/route/creature confirmations, and adds no model startup,
 automatic retries, notes saved on behalf of the user, or external actions.
 
 ## Host configuration and request
+
+The `npm start` scene lab remains model-free unless the operator supplies **both**
+variables below. Use Node 24.22.1+ (24.x) and a trusted, independently started
+local server implementing `/v1/chat/completions`. Port 8080 and the model label
+below are examples; substitute the actual local listener and label.
+
+```sh
+cd runtime
+SUMMON_SCENE_DATA="$(mktemp -d)" \
+  SUMMON_HEARING_MODEL_ENDPOINT=http://127.0.0.1:8080/v1/chat/completions \
+  SUMMON_HEARING_MODEL_ID=local-model \
+  npm start
+```
+
+The scene lab still listens only on `127.0.0.1:8091`. The model endpoint must use
+the literal IPv4 loopback address and the exact completion path, with no
+credentials, query string, or redirects. Partial or malformed configuration
+stops startup before state is created. A successful startup checks config
+syntax, not model health. The adapter waits at most 20 seconds per request;
+the hearing event keeps its existing, separate expiry. Start with synthetic
+speech and a disposable state directory: the selected server receives recognized
+text, not audio, and the operator must ensure it does not forward or log it.
+For actual local speech recognition, separately follow the
+[perception configuration](../../docs/PERCEPTION-SCENE-BRIDGE.md).
+This is not a phone-reachable endpoint or a way to bypass native permission or
+authentication requirements.
 
 A trusted host may pass `localSenses(scene, dir, {interactionPlanner, ttlMs})`.
 `interactionPlanner` defaults to `null`; `ttlMs` defaults to 30000 and must be an
@@ -69,8 +95,8 @@ reach disk.
 
 ## Verification scope
 
-`node --test test/hearing-interaction-generation.test.js` exercises fixture ASR
-and fixture planners only. It covers empty drafts, fact-only replay after close
+`node --test test/hearing-interaction-generation.test.js` exercises fixture ASR, in-process fixture planners, and an
+HTTP fixture server through the configured loopback adapter. It covers empty drafts, fact-only replay after close
 and restart, strict request shapes, disabled planner, stale sources, one-shot
 clarification/refusal/failure, pre/post authorization changes, expiration, late
 results, single-flight cancellation, HTTP success and real client disconnect.

@@ -4,6 +4,7 @@ import {resolve,join} from 'node:path';
 import {mkdirSync} from 'node:fs';
 import {SceneLab} from './scene.js';
 import {localSenses} from './local-senses.js';
+import {configureHearingPlanner} from './local-interaction-planner.js';
 export function createSceneServer(lab,{bridge=null}={}){
  return createServer(async(req,res)=>{
   const voiced=value=>value?.mode==='deterministic-synthetic'?{...value,voiceAvailable:bridge?.voiceAvailable?.()??false}:value;
@@ -55,9 +56,12 @@ export function createSceneServer(lab,{bridge=null}={}){
  });
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
+ let interactionPlanner;
+ try{interactionPlanner=configureHearingPlanner(process.env);}
+ catch(error){if(error.code!=='planner_invalid_configuration')throw error;console.error('Invalid SUMMON_HEARING_MODEL_ENDPOINT or SUMMON_HEARING_MODEL_ID; set both for a local planner or unset both.');process.exit(1);}
  const dir=resolve(process.env.SUMMON_SCENE_DATA??'.scene-lab');mkdirSync(dir,{recursive:true,mode:0o700});
  const lab=new SceneLab(join(dir,'core.sqlite'),join(dir,'sink.sqlite'));
- const senses=localSenses(lab,dir);
- const server=createSceneServer(lab,{bridge:senses.bridge});server.listen(8091,'127.0.0.1',()=>console.log('Synthetic scene lab: http://127.0.0.1:8091 (local ASR/OCR when configured; no LLM, real banking, or verified device capture)'));
+ const senses=localSenses(lab,dir,{interactionPlanner});
+ const server=createSceneServer(lab,{bridge:senses.bridge});server.listen(8091,'127.0.0.1',()=>console.log('Synthetic scene lab: http://127.0.0.1:8091 (optional local ASR/OCR; hearing planner '+(interactionPlanner?'configured, inference unverified':'disabled')+'; no real banking or verified device capture)'));
  for(const sig of ['SIGINT','SIGTERM'])process.on(sig,()=>{senses.bridge.close();server.close(()=>{senses.close();lab.close();process.exit(0);});});
 }

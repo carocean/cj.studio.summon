@@ -80,3 +80,12 @@ export class LocalInteractionPlanner {
   }
  }
 }
+
+// Local scene CLI only. The host must explicitly name both a loopback endpoint
+// and its audit label; request data never participates in this decision.
+export function configureHearingPlanner(env) {
+ const endpoint=env.SUMMON_HEARING_MODEL_ENDPOINT;
+ const modelId=env.SUMMON_HEARING_MODEL_ID;
+ if(endpoint===undefined&&modelId===undefined)return null;
+ return new LocalInteractionPlanner({endpoint,modelId,timeoutMs:20000});
+}

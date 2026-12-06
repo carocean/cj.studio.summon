@@ -1,7 +1,9 @@
 import test from 'node:test';
-import {request as httpRequest} from 'node:http';
+import {request as httpRequest,createServer} from 'node:http';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
+import {mkdtempSync,rmSync,readFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Kernel} from '../../server/src/kernel.js';
@@ -10,6 +12,7 @@ import {SceneLab} from '../src/scene.js';
 import {PerceptionSceneBridge} from '../src/perception-bridge.js';
 import {compileInteractionProposal} from '../src/interaction-proposal.js';
 import {createSceneServer} from '../src/scene-server.js';
+import {configureHearingPlanner} from '../src/local-interaction-planner.js';
 // Fixture ASR and planner test host state transitions, NOT actual inference.
 const form=()=>compileInteractionProposal({kind:'form',title:'Fixture form',fields:[{key:'detail',label:'Detail',type:'text',required:false}]});
 function fixture({generate=async()=>({proposal:form(),modelId:'fixture-not-model'}),planner=true,ttlMs=1000,voice=null}={}){
@@ -90,4 +93,52 @@ test('preflight checks and malformed model results never create or retry',async(
   const f=fixture({generate:async()=>output});try{const p=await f.ingest();await assert.rejects(f.bridge.generateInteraction(request(p)));await assert.rejects(f.bridge.generateInteraction(request(p)),{code:'interaction_generation_already_attempted'});assert.equal(f.calls,1);assert.equal(f.scene.currentInteraction(),null);}finally{f.done();}
  }
  const f=fixture();try{f.real(false);await assert.rejects(f.ingest());assert.equal(f.calls,0);}finally{f.done();}
+});
+
+
+test('scene CLI planner config is explicit; malformed configs stop before creating state',()=>{
+ assert.equal(configureHearingPlanner({}),null);
+ const endpoint='http://127.0.0.1:8100/v1/chat/completions';
+ const base={SUMMON_HEARING_MODEL_ENDPOINT:endpoint,SUMMON_HEARING_MODEL_ID:'fixture-not-model'};
+ assert.equal(configureHearingPlanner(base).modelId,'fixture-not-model');
+ const dir=mkdtempSync(join(tmpdir(),'hearing-config-'));
+ try{
+  for(const config of [{SUMMON_HEARING_MODEL_ID:'fixture-not-model'}, {SUMMON_HEARING_MODEL_ENDPOINT:endpoint}, {...base,SUMMON_HEARING_MODEL_ENDPOINT:'https://example.invalid/v1/chat/completions'}, {...base,SUMMON_HEARING_MODEL_ID:''}]){
+   const db=join(dir,'should-not-exist');
+   const run=spawnSync(process.execPath,[fileURLToPath(new URL('../src/scene-server.js',import.meta.url))],{encoding:'utf8',timeout:3000,env:{...config,SUMMON_SCENE_DATA:db}});
+   assert.equal(run.status,1,run.error?.message??run.stderr);
+   assert.match(run.stderr,/Invalid SUMMON_HEARING_MODEL_ENDPOINT or SUMMON_HEARING_MODEL_ID/);
+   assert.doesNotMatch(run.stderr,/example\.invalid|fixture-not-model/);
+   assert.equal(existsSync(db),false);
+  }
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('configured loopback planner can turn a fixture-heard note into an empty draft',async()=>{
+ const utterance='请给我一个临时表单，记一下读书心得。';
+ let input, calls=0;
+ const model=createServer(async(req,res)=>{
+  const chunks=[];
+  for await (const chunk of req)chunks.push(chunk);
+  calls++;input=JSON.parse(Buffer.concat(chunks));
+  res.writeHead(200,{'Content-Type':'application/json'});
+  res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify({kind:'form',title:'笔记',fields:[{key:'note',label:'笔记内容',type:'multiline',required:false}]})}}]}));
+ });
+ await new Promise(r=>model.listen(0,'127.0.0.1',r));
+ const planner=configureHearingPlanner({SUMMON_HEARING_MODEL_ENDPOINT:`http://127.0.0.1:${model.address().port}/v1/chat/completions`,SUMMON_HEARING_MODEL_ID:'fixture-not-model'});
+ const f=fixture({generate:(...args)=>planner.generate(...args)});
+ const server=createSceneServer(f.scene,{bridge:f.bridge});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ try{
+  f.text(utterance);
+  const heard=await f.ingest();
+  assert.equal(calls,0);
+  const response=await fetch(`http://127.0.0.1:${server.address().port}/scene/interaction-generate`,{method:'POST',headers:{'Content-Type':'application/json','X-Summon-Lab':'synthetic'},body:JSON.stringify(request(heard))});
+  assert.equal(response.status,200);
+  const result=await response.json();
+  assert.equal(result.kind,'form');assert.equal(result.speech,null);assert.equal(calls,1);
+  assert.deepEqual(input.messages.at(-1),{role:'user',content:utterance});
+  const draft=f.scene.readInteraction({sessionId:result.creation.ack.sessionId});
+  assert.deepEqual(draft.draft.values,{note:null});assert.equal(draft.saveCount,0);
+ }finally{await new Promise(r=>server.close(r));f.done();await new Promise(r=>model.close(r));}
 });
