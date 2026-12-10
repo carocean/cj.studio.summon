@@ -103,3 +103,38 @@ results, single-flight cancellation, HTTP success and real client disconnect.
 These tests establish host-state boundaries, **not** model inference quality or
 real microphone/ASR/model end-to-end evidence. The default runtime remains
 model-free.
+
+## Preserving an open draft
+
+Generating from hearing proposes a new temporary form, not a revision,
+close, or save of a draft already open. If a draft was open at planner start
+or is open when a form proposal returns, the local host responds with
+`409 interaction_preserve_open_draft`. It does not change the current draft
+reference, fields, values, revision, or save count. A clarification or
+no-form response can still return without changing the draft. The hearing
+screen explains the conflict and does not open a new form or automatically
+retry. Return to the existing draft and resolve it explicitly; after that,
+a fresh hearing turn may create a new empty form.
+
+The planner is only passed the recognized utterance, never the previous
+draft's contents. This check does not infer whether spoken corrections
+were understood. The selected recognizer can still mishear field labels
+or a withdrawal. It also does not verify unsynced native UI edits on a
+physical device or provide a spoken editing capability.
+
+```sh
+node --test runtime/test/hearing-interaction-generation.test.js
+# Optional: use the two pinned synthetic Mandarin WAV fixtures in one directory,
+# plus the existing local Vosk 0.3.45 runtime and vosk-model-small-cn-0.22.
+SENSE_ASR_ENGINE=vosk SENSE_PYTHON=/path/to/python \
+  SENSE_VOSK_MODEL=/path/to/vosk-model-small-cn-0.22 \
+  SUMMON_TEST_OPEN_DRAFT_WAV=/fixture/withdraw-short.wav \
+  node --test runtime/test/hearing-open-draft.test.js
+```
+
+The optional test uses actual WAV→Vosk→PerceptionService→Node loopback HTTP
+against a simulated edited draft. A controlled planner returns a wrong form
+on purpose after a recognized withdrawal, then a no-form result on another
+fresh capture. The host preserves the draft in both cases. After explicit
+close, the separately recorded simple request may open an empty draft
+without saving. No commercial model, real microphone, or deployment is used.
