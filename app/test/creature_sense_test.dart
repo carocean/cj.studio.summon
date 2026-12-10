@@ -57,6 +57,7 @@ class FakeVoicePlayer implements CreatureVoicePlayer {
 
 class SenseBackend {
   final calls = <String>[];
+  final senseMedia = <Uint8List>[];
   String creature = 'companion', responseCreature = 'companion';
   bool available = true, omitReply = false, voiceAvailable = false;
   Map<String, dynamic> voiceOverrides = {};
@@ -130,6 +131,7 @@ class SenseBackend {
       });
     }
     expect(body['media']['base64'], isNotEmpty);
+    senseMedia.add(base64Decode(body['media']['base64'] as String));
     if (hold != null) return hold!.future;
     return reply({
       'event': {

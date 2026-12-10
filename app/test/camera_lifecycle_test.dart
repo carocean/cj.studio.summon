@@ -38,13 +38,46 @@ class DelayedCamera implements CameraSession {
   Widget preview() => const Text('camera-preview');
 }
 
+const byteLimit = 4 * 1024 * 1024;
+
 class DelayedFile extends XFile {
-  DelayedFile() : super.fromData(Uint8List(0));
+  DelayedFile({this.size = 4, this.followupSize, this.pathOverride})
+    : super.fromData(Uint8List(0));
+
+  final int size;
+  final int? followupSize;
+  final String? pathOverride;
+  Future<int>? pendingSize;
   final read = Completer<Uint8List>();
-  int reads = 0;
+  int reads = 0, fullReads = 0, sizeChecks = 0;
+  int? requestedStart, requestedEnd;
+
+  @override
+  String get path => pathOverride ?? super.path;
+
+  @override
+  Future<int> length() async {
+    sizeChecks++;
+    return pendingSize == null
+        ? (sizeChecks == 1 ? size : followupSize ?? size)
+        : await pendingSize!;
+  }
+
+  @override
+  Stream<Uint8List> openRead([int? start, int? end]) async* {
+    reads++;
+    requestedStart = start;
+    requestedEnd = end;
+    final bytes = await read.future;
+    // Model a range-limited platform read. Deliberately split the signature.
+    final stop = end == null || end > bytes.length ? bytes.length : end;
+    if (stop > 0) yield Uint8List.sublistView(bytes, 0, 1);
+    if (stop > 1) yield Uint8List.sublistView(bytes, 1, stop);
+  }
+
   @override
   Future<Uint8List> readAsBytes() {
-    reads++;
+    fullReads++;
     return read.future;
   }
 }
@@ -185,6 +218,130 @@ void main() {
     expect(c.disposals, 1);
     expect(t.takeException(), isNull);
   });
+  testWidgets('over-limit photo is deleted without reading its payload', (
+    t,
+  ) async {
+    final root = await t.runAsync(
+      () => Directory.systemTemp.createTemp('summon-camera-limit-'),
+    );
+    final path = File('${root!.path}/oversize.jpg');
+    await t.runAsync(() => path.writeAsBytes([255, 216, 1, 2]));
+    final file = DelayedFile(size: byteLimit + 1, pathOverride: path.path);
+    file.read.complete(Uint8List(byteLimit + 1));
+    final c = DelayedCamera()..initialization.complete();
+    c.picture.complete(file);
+    await mount(t, () async => [camera], (_) => c);
+    await t.tap(find.byKey(const Key('camera-take')));
+    await t.pump();
+    for (var i = 0; i < 30; i++) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await t.pump();
+      if (await t.runAsync(path.exists) == false) break;
+    }
+    expect(await t.runAsync(path.exists), isFalse);
+    await t.runAsync(() => root.delete(recursive: true));
+    await t.pumpAndSettle();
+    expect(file.sizeChecks, 1);
+    expect(file.reads, 0);
+    expect(file.fullReads, 0);
+    expect(find.text('拍摄失败或图像超限，请重试。'), findsOneWidget);
+    expect(
+      t.widget<FilledButton>(find.byKey(const Key('camera-take'))).onPressed,
+      isNotNull,
+    );
+  });
+
+  testWidgets('backgrounding during the size check never starts payload read', (
+    t,
+  ) async {
+    final length = Completer<int>();
+    final file = DelayedFile()..pendingSize = length.future;
+    file.read.complete(Uint8List.fromList([255, 216, 1, 2]));
+    final c = DelayedCamera()..initialization.complete();
+    c.picture.complete(file);
+    await mount(t, () async => [camera], (_) => c);
+    await t.tap(find.byKey(const Key('camera-take')));
+    await t.pump();
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    length.complete(4);
+    await t.pumpAndSettle();
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pumpAndSettle();
+    expect(file.sizeChecks, 1);
+    expect(file.reads, 0);
+    expect(file.fullReads, 0);
+    expect(find.text('相机已关闭'), findsOneWidget);
+  });
+
+  for (final (name, reported, later, actual, accepted) in [
+    ('exact limit', byteLimit, byteLimit, byteLimit, true),
+    ('shrank during read', 5, 4, 4, false),
+    ('grew during read', 4, byteLimit + 1, 8, false),
+  ]) {
+    testWidgets('camera route: $name', (t) async {
+      final bytes = Uint8List(actual)..setAll(0, [255, 216, 1, 2]);
+      final file = DelayedFile(size: reported, followupSize: later);
+      file.read.complete(bytes);
+      final c = DelayedCamera()..initialization.complete();
+      c.picture.complete(file);
+      CapturedSense? result;
+      await t.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () async {
+                  result = await Navigator.of(context).push<CapturedSense>(
+                    MaterialPageRoute(
+                      builder: (_) => CameraCapturePage(
+                        loadCameras: () async => [camera],
+                        createSession: (_) => c,
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('open camera'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('open camera'));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('camera-take')));
+      await t.pump();
+      // Native temporary-file cleanup crosses the fake-async boundary.
+      for (var i = 0; i < 30; i++) {
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await t.pump();
+        if (result != null ||
+            find.text('拍摄失败或图像超限，请重试。').evaluate().isNotEmpty) {
+          break;
+        }
+      }
+      await t.pumpAndSettle();
+      expect(file.requestedStart, 0);
+      expect(file.requestedEnd, reported);
+      expect(file.fullReads, 0);
+      if (accepted) {
+        expect(result?.mimeType, 'image/jpeg');
+        expect(result?.bytes.length, byteLimit);
+        expect(
+          result?.bytes.asMap().entries.every((e) => bytes[e.key] == e.value),
+          isTrue,
+        );
+        expect(c.disposals, 1);
+      } else {
+        expect(result, isNull);
+        expect(find.text('拍摄失败或图像超限，请重试。'), findsOneWidget);
+      }
+      expect(t.takeException(), isNull);
+    });
+  }
   testWidgets('route pop marks abandoned before exit transition completes', (
     t,
   ) async {
