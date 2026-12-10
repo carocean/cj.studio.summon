@@ -74,6 +74,9 @@ export class PerceptionSceneBridge {
    this.#kernel.assertCompletedPerceptionAuthority(this.#owner,result.id);
    if(result.creatureId!==legacySubject||result.modality!==raw.modality||result.status!=='completed')deny('sensory_receipt_mismatch');
    this.#scene.assertSenseContext(frame);this.#authority(frame,raw.modality,creatureGeneration);
+   // Skip asynchronously preparing a reply for an already-expired observation.
+   // finishSense still checks expiry after response preparation.
+   if(this.#scene.senseNow()>=expiresAt)deny('sensory_event_expired');
    const creatureProposal=raw.modality==='hearing'?this.#scene.makeCreatureProposal(result.result.text):null;
    const candidate=creatureProposal?.status==='ready'?'creature-request':raw.modality==='hearing'?hearingSceneCandidate(result.result.text):null;
    if(this.#closed)deny('sensory_bridge_closed');
@@ -153,6 +156,7 @@ export class PerceptionSceneBridge {
   const current=validate();
   if(cached.state!=='ready')deny('interaction_generation_already_attempted');
   if(this.#plannerBusy)deny('interaction_planner_busy');
+  const hadOpenDraft=this.#scene.currentInteraction()!==null;
   cached.state='running';cached.abort=new AbortController();this.#replies.delete(r.eventId);
   const abort=()=>cached.abort.abort();signal?.addEventListener('abort',abort,{once:true});
   const modelId=this.#planner.modelId;
@@ -172,6 +176,9 @@ export class PerceptionSceneBridge {
    let creation=null;
    if(p.kind==='form'){
     fields(p,['kind','program','authorityGranted','semanticsVerified']);
+    // Hearing proposes a new draft, not permission to hide, revise or save one.
+    // Recheck the current reference after inference; no await precedes creation.
+    if(hadOpenDraft||this.#scene.currentInteraction()!==null)deny('interaction_preserve_open_draft');
     // SceneLab revalidates the compiled program and creates null values only.
     this.#scene.createInteraction({commandId,sessionId,context:r.context,program:p.program,source:{kind:'model-proposal',referenceId:r.eventId,modelId}});
     creation=this.#scene.queryInteraction({commandId});
