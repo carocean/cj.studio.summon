@@ -142,3 +142,39 @@ test('configured loopback planner can turn a fixture-heard note into an empty dr
   assert.deepEqual(draft.draft.values,{note:null});assert.equal(draft.saveCount,0);
  }finally{await new Promise(r=>server.close(r));f.done();await new Promise(r=>model.close(r));}
 });
+
+test('a draft opened while hearing generation waits is never displaced',async()=>{
+ let enter,release;
+ const entered=new Promise(r=>enter=r);
+ const f=fixture({generate:async()=>{enter();return new Promise(r=>release=r);}});
+ try{
+  const p=await f.ingest(),active=f.bridge.generateInteraction(request(p));
+  const rejected=assert.rejects(active,{code:'interaction_preserve_open_draft'});
+  await entered;
+  f.scene.createInteraction({commandId:'manual-during-hearing',sessionId:'manual',context:p.event.frame,program:form().program,source:{kind:'model-proposal',referenceId:'manual-source',modelId:'fixture'}});
+  const before=f.scene.readInteraction({sessionId:'manual'});
+  release({proposal:form(),modelId:'fixture-not-model'});
+  await rejected;
+  assert.equal(f.scene.currentInteraction().sessionId,'manual');
+  assert.deepEqual(f.scene.readInteraction({sessionId:'manual'}),before);
+  await assert.rejects(f.bridge.generateInteraction(request(p)),{code:'interaction_generation_already_attempted'});
+  assert.equal(f.calls,1);
+ }finally{f.done();}
+});
+
+test('a new hearing turn is required if the prior draft closes during inference',async()=>{
+ let enter,release;
+ const entered=new Promise(r=>enter=r);
+ const f=fixture({generate:async()=>{enter();return new Promise(r=>release=r);}});
+ try{
+  const p=await f.ingest();
+  f.scene.createInteraction({commandId:'manual-before-hearing',sessionId:'manual',context:p.event.frame,program:form().program,source:{kind:'model-proposal',referenceId:'manual-source',modelId:'fixture'}});
+  const active=f.bridge.generateInteraction(request(p));
+  const rejected=assert.rejects(active,{code:'interaction_preserve_open_draft'});
+  await entered;
+  f.scene.closeInteraction({sessionId:'manual',commandId:'manual-close',expectedRevision:1});
+  release({proposal:form(),modelId:'fixture-not-model'});
+  await rejected;
+  assert.equal(f.scene.currentInteraction(),null);
+ }finally{f.done();}
+});
