@@ -147,6 +147,25 @@ export class InteractionSession {
    return {fact:'interaction_program_revised',sessionId:r.sessionId,revision:saved.revision,programDigest:next.program.programDigest,draftRevision:next.draft.revision};
   });
  }
+ // Trusted host decision; not a model proposal, an OCR/ASR instruction,
+ // or a route exposed to the client. A non-null field is never discarded.
+ narrow(handle,commandId,raw){
+  const r=this.#spec(raw,['sessionId','expectedRevision','keepFieldIds','confirmation']);
+  id(r.sessionId);if(!revision(r.expectedRevision))deny('invalid_interaction_revision');
+  if(r.confirmation!=='keep-only-these-fields')deny('interaction_narrowing_confirmation_required');
+  if(!Array.isArray(r.keepFieldIds)||r.keepFieldIds.length<1||r.keepFieldIds.length>16
+     ||r.keepFieldIds.some(id=>typeof id!=='string')||new Set(r.keepFieldIds).size!==r.keepFieldIds.length)deny('invalid_interaction_field_selection');
+  return this.#execute(handle,commandId,'narrow',r,(tx,owner)=>{
+   const record=this.#record(tx,owner,r.sessionId);this.#active(record,r.expectedRevision);const s=record.value;
+   if(s.changeCount>=32)deny('interaction_change_capacity');
+   const keep=new Set(r.keepFieldIds),decl=s.program.declaration,selected=decl.fields.filter(f=>keep.has(f.id));
+   if(selected.length!==keep.size||selected.length>=decl.fields.length)deny('invalid_interaction_field_selection');
+   const next=reviseInteractionProgram(s.program,s.draft,{...decl,fields:selected},
+    {expectedProgramDigest:s.program.programDigest,expectedDraftRevision:s.draft.revision,moves:[]});
+   const saved=tx.put(key('session',owner,r.sessionId),'interaction-session',{...s,...next,changeCount:s.changeCount+1},record.revision);
+   return {fact:'interaction_program_narrowed',sessionId:r.sessionId,revision:saved.revision,programDigest:next.program.programDigest,draftRevision:next.draft.revision};
+  });
+ }
  close(handle,commandId,raw){
   const r=this.#spec(raw,['sessionId','expectedRevision']);id(r.sessionId);if(!revision(r.expectedRevision))deny('invalid_interaction_revision');
   return this.#execute(handle,commandId,'close',r,(tx,owner)=>{

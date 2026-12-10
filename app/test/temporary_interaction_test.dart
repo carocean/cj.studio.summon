@@ -172,6 +172,94 @@ Future<void> fill(WidgetTester t) async {
 
 void main() {
   testWidgets(
+    'dirty close asks before writing, then closes without sending input',
+    (t) async {
+      final b = Backend(), d = InteractionDraftState();
+      await mount(t, b, d);
+      await fill(t);
+      final original = Map.of(d.values);
+      await tap(t, 'interaction-close');
+      expect(
+        find.byKey(const Key('interaction-confirm-close')),
+        findsOneWidget,
+      );
+      expect(b.writes, isEmpty);
+      await tap(t, 'interaction-keep-editing');
+      expect(d.values, original);
+      expect(d.closed, false);
+      expect(b.writes, isEmpty);
+      await tap(t, 'interaction-close');
+      await tap(t, 'interaction-confirm-close');
+      expect(d.closed, true);
+      expect(d.dirty, false);
+      expect(d.values.values.every((value) => value == null), true);
+      expect(b.writes.single.keys.toSet(), {
+        'action',
+        'commandId',
+        'sessionId',
+        'expectedRevision',
+      });
+      expect(b.writes.single['action'], 'interaction-close');
+      expect(b.view['saveCount'], 0);
+      await t.pumpWidget(const SizedBox());
+      b.client.close();
+    },
+  );
+
+  testWidgets(
+    'dirty close with a lost response retains input until exact query',
+    (t) async {
+      final b = Backend(), d = InteractionDraftState();
+      await mount(t, b, d);
+      await fill(t);
+      await tap(t, 'interaction-update');
+      await tap(t, 'interaction-save');
+      final saved = Map.of(d.values), receipt = d.receipt;
+      await t.enterText(find.byKey(const ValueKey('interaction-subject')), '新');
+      final unsynced = Map.of(d.values);
+      b.loseClose = true;
+      await tap(t, 'interaction-close');
+      await tap(t, 'interaction-confirm-close');
+      final commandId = d.pending!['body']['commandId'];
+      expect(d.values, unsynced);
+      expect(d.closed, false);
+      await tap(t, 'interaction-query');
+      expect(b.queries.single, commandId);
+      expect(b.writes.map((entry) => entry['action']), [
+        'interaction-edit',
+        'interaction-save',
+        'interaction-close',
+      ]);
+      expect(d.values, saved);
+      expect(d.receipt, receipt);
+      expect(d.closed, true);
+      await t.pumpWidget(const SizedBox());
+      b.client.close();
+    },
+  );
+
+  testWidgets(
+    'dirty close conflict retains input and does not repeat the close',
+    (t) async {
+      final b = Backend(), d = InteractionDraftState();
+      await mount(t, b, d);
+      await fill(t);
+      final original = Map.of(d.values);
+      await tap(t, 'interaction-close');
+      b.view['revision']++;
+      await tap(t, 'interaction-confirm-close');
+      expect(d.closed, false);
+      expect(d.stale, true);
+      expect(d.pending, isNull);
+      expect(d.values, original);
+      expect(b.writes.single['expectedRevision'], 1);
+      expect(b.view['saveCount'], 0);
+      await t.pumpWidget(const SizedBox());
+      b.client.close();
+    },
+  );
+
+  testWidgets(
     'generic declaration order/types/literal text, explicit edit then separate save',
     (t) async {
       final b = Backend(), d = InteractionDraftState();

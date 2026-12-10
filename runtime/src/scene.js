@@ -119,6 +119,8 @@ export class SceneLab {
   return this.#interactions.create(this.#owner,commandId,spec);
  }
  reviseInteraction(raw){return this.#interactionCommand('revise',raw);}
+ // Trusted host only: no HTTP binding and no model-produced confirmation.
+ narrowInteraction(raw){return this.#interactionCommand('narrow',raw);}
  readInteraction(raw){this.#open();return this.#interactions.read(this.#owner,raw);}
  editInteraction(raw){return this.#interactionCommand('edit',raw);}
  saveInteraction(raw){return this.#interactionCommand('save',raw);}

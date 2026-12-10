@@ -286,6 +286,7 @@ void main() {
     'next-round',
     'unknown',
     'disabled',
+    'open-draft',
     'state-failure',
     'post-revoke',
     'post-expired',
@@ -330,6 +331,9 @@ void main() {
             if (mode == 'unknown') throw http.ClientException('lost response');
             if (mode == 'disabled') {
               return b.reply({'error': 'interaction_planner_unavailable'}, 400);
+            }
+            if (mode == 'open-draft') {
+              return b.reply({'error': 'interaction_preserve_open_draft'}, 409);
             }
             return hold.future;
           }
@@ -484,6 +488,9 @@ void main() {
           }
           if (mode == 'disabled') {
             expect(find.text('宿主未启用模型生成。未生成界面。'), findsOneWidget);
+          }
+          if (mode == 'open-draft') {
+            expect(find.text('保留了正在编辑的表单。请先回到它处理，未创建新表单。'), findsOneWidget);
           }
         }
         await t.pumpWidget(const SizedBox());

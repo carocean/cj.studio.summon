@@ -21,6 +21,9 @@ abstract class CreatureVoicePlayer {
 abstract class VoicePlaybackBackend {
   Future<void> load(Uint8List wav);
   Future<void> resume();
+
+  /// Retires the loaded player, including any resume still in flight. A
+  /// retired player's completion must never target a subsequently loaded one.
   Future<void> stop();
   Future<void> dispose();
 }
@@ -132,9 +135,11 @@ class GenerationVoicePlayer
       await _backend.load(wav);
       if (_disposed || generation != _generation) return;
       await _backend.resume();
-      if (_disposed || generation != _generation) await _backend.stop();
+      // Cancellation and replacement already retire the old backend player.
+      // A late native completion must not stop whichever player is current now.
     } catch (_) {
-      if (!_disposed && generation == _generation) await _backend.stop();
+      if (_disposed || generation != _generation) return;
+      await _backend.stop();
       rethrow;
     }
   }

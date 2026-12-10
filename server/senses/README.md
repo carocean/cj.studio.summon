@@ -45,6 +45,8 @@ stdout 只输出一条 JSON。成功包括 `text,engine,model,realProcessing:tru
 
 处理器本身不保存采集媒体或转写历史。父服务负责临时文件清除、授权、主体绑定和结果保留策略；不得把这一局部实现误称为完整隐私保证。
 
+[English: OCR input normalization and regression tests](../../docs/VISION-OCR-INPUT.md) (Unreleased).
+
 ## 验证
 
 ```sh

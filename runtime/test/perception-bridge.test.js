@@ -47,6 +47,22 @@ test('revocation/regrant during processing and revocation after result both prev
   assert.throws(()=>f.bridge.confirm(p.event.eventId,confirmation(p)),{code:'authorization_changed'});assert.equal(f.scene.state().activity,null);
  }finally{f.done();}
 });
+test('expired OCR result skips reply preparation, then a fresh result works',async()=>{
+ let release,entered,replies=0;
+ const started=new Promise(resolve=>entered=resolve);
+ const f=fixture({capabilities:async()=>caps,process:()=>{entered();return new Promise(resolve=>release=resolve);}},
+  {respond:async()=>{replies++;return {text:'fresh observation'};}});
+ try{
+  const pending=f.bridge.ingest(f.body('vision'));await started;
+  f.clock(200);release(result('local fixture'));
+  await assert.rejects(pending,{code:'sensory_event_expired'});
+  assert.equal(replies,0,'do not prepare a reply when observation is already expired');
+  f.service.processor.process=async()=>result('local fixture');
+  const fresh=await f.bridge.ingest(f.body('vision'));
+  assert.equal(fresh.companionReply.text,'fresh observation');
+  assert.equal(replies,1);
+ }finally{f.done();}
+});
 test('expired result is latched across restart/rollback; wrong confirmation context and candidate reject',async()=>{
  const f=fixture();try{
   const p=await f.bridge.ingest(f.body());

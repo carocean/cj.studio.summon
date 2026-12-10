@@ -279,6 +279,56 @@ void main() {
             }),
           );
         });
+        if (!real) {
+          final first = fields.firstWhere((f) => f['type'] != 'choice');
+          final input = find.byKey(ValueKey('interaction-${first['id']}'));
+          await t.enterText(input, '甲');
+          await t.pump();
+          expect(sheet.recovery.dirty, true);
+          await tap('interaction-close');
+          await until(
+            () => find
+                .byKey(const Key('interaction-confirm-close'))
+                .evaluate()
+                .isNotEmpty,
+          );
+          await tap('interaction-confirm-close');
+          await until(() => sheet.recovery.closed);
+          expect(sheet.recovery.dirty, false);
+          final writes = calls
+              .where(
+                (call) => {
+                  '/scene/interaction-close',
+                  '/scene/interaction-edit',
+                  '/scene/interaction-save',
+                }.contains(call['path']),
+              )
+              .toList();
+          expect(writes.single['path'], '/scene/interaction-close');
+          expect((writes.single['body'] as Map).keys.toSet(), {
+            'commandId',
+            'sessionId',
+            'expectedRevision',
+          });
+          final request = writes.single['body'] as Map;
+          Map<String, dynamic>? query;
+          Object? queryError;
+          unawaited(
+            SceneExperimentApi(session!)
+                .request('interaction-query', {
+                  'commandId': request['commandId'],
+                })
+                .then<void>(
+                  (result) => query = result,
+                  onError: (Object error) => queryError = error,
+                ),
+          );
+          await until(() => query != null || queryError != null);
+          expect(queryError, isNull);
+          expect(query!['ack']['fact'], 'interaction_presentation_closed');
+          expect(query!['ack']['sessionId'], sheet.sessionId);
+          expect(query!['ack']['revision'], raw['revision'] + 1);
+        }
         if (keepEvidence) debugPrint('TEXTGEN_EVIDENCE=${dir!.path}');
       } finally {
         if (keepEvidence && dir != null) {

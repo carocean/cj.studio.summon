@@ -51,7 +51,9 @@ class _StandInAvatarState extends State<StandInAvatar>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _foreground = state == AppLifecycleState.resumed;
+    final foreground = state == AppLifecycleState.resumed;
+    if (_foreground == foreground) return;
+    setState(() => _foreground = foreground);
     _sync();
   }
 
@@ -69,15 +71,12 @@ class _StandInAvatarState extends State<StandInAvatar>
     label:
         '${widget.speaking ? '播放器报告语音播放中。' : ''}你的拟人替身。听觉关闭，视觉关闭；尚未开启设备采集。呼吸和眨眼只是待机动画，不表示已经听见或看见。',
     child: ExcludeSemantics(
-      child: AnimatedBuilder(
-        animation: _idle,
-        builder: (_, _) => CustomPaint(
-          key: const Key('standin-paint'),
-          size: const Size(280, 370),
-          painter: StandInPainter(
-            phase: _idle.value,
-            speaking: widget.speaking && _foreground,
-          ),
+      child: CustomPaint(
+        key: const Key('standin-paint'),
+        size: const Size(280, 370),
+        painter: StandInPainter.animated(
+          _idle,
+          speaking: widget.speaking && _foreground,
         ),
       ),
     ),
@@ -85,11 +84,22 @@ class _StandInAvatarState extends State<StandInAvatar>
 }
 
 class StandInPainter extends CustomPainter {
-  const StandInPainter({required this.phase, this.speaking = false});
-  final double phase;
+  const StandInPainter({required double phase, this.speaking = false})
+    : _fixedPhase = phase,
+      _idle = null;
+
+  StandInPainter.animated(Animation<double> idle, {this.speaking = false})
+    : _fixedPhase = 0,
+      _idle = idle,
+      super(repaint: idle);
+
+  final double _fixedPhase;
+  final Animation<double>? _idle;
+  double get phase => _idle?.value ?? _fixedPhase;
   final bool speaking;
   @override
   void paint(Canvas canvas, Size size) {
+    final phase = this.phase;
     final scale = math.min(size.width / 300, size.height / 400);
     canvas.save();
     canvas.translate(
@@ -308,5 +318,7 @@ class StandInPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(StandInPainter old) =>
-      old.phase != phase || old.speaking != speaking;
+      !identical(old._idle, _idle) ||
+      old._fixedPhase != _fixedPhase ||
+      old.speaking != speaking;
 }

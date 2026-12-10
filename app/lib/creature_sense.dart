@@ -178,6 +178,9 @@ class _CreatureSenseSheetState extends State<CreatureSenseSheet>
               error is ApiFailure &&
                   error.code == 'interaction_planner_unavailable'
               ? '宿主未启用模型生成。未生成界面。'
+              : error is ApiFailure &&
+                    error.code == 'interaction_preserve_open_draft'
+              ? '保留了正在编辑的表单。请先回到它处理，未创建新表单。'
               : '结果待核查；不会重发生成请求或恢复权限。';
         });
       }
