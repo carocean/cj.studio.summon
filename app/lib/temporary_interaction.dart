@@ -58,7 +58,7 @@ class _TemporaryInteractionSheetState extends State<TemporaryInteractionSheet>
   InteractionDraftState get d => widget.recovery;
   final _text = <String, TextEditingController>{};
   int _epoch = 0;
-  bool _busy = false, _foreground = true;
+  bool _busy = false, _foreground = true, _confirmingClose = false;
   Timer? _expiry;
   bool get _editable =>
       !widget.recoveryOnly &&
@@ -131,6 +131,7 @@ class _TemporaryInteractionSheetState extends State<TemporaryInteractionSheet>
     bool discard = false,
   }) async {
     if (widget.recoveryOnly ||
+        d.closed ||
         !(widget.access?.value ?? true) ||
         !_foreground ||
         _busy) {
@@ -179,10 +180,51 @@ class _TemporaryInteractionSheetState extends State<TemporaryInteractionSheet>
 
   String _commandId() =>
       'ui-${List.generate(16, (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
-  Future<void> _mutate(String operation) async {
+  Future<void> _close() async {
+    if (!_editable || _confirmingClose) return;
+    if (!d.dirty) {
+      await _mutate('close');
+      return;
+    }
+    final epoch = _epoch;
+    _confirmingClose = true;
+    bool? confirmed;
+    try {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('放弃未同步的输入？'),
+          content: const Text('结束本次临时会话。未同步的本机输入会被放弃，已保存的本地副本不受影响。'),
+          actions: [
+            TextButton(
+              key: const Key('interaction-keep-editing'),
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('继续编辑'),
+            ),
+            TextButton(
+              key: const Key('interaction-confirm-close'),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('放弃并结束'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      _confirmingClose = false;
+    }
+    if (confirmed == true && _current(epoch) && _editable) {
+      await _mutate('close', discardUnsynced: true);
+    }
+  }
+
+  Future<void> _mutate(String operation, {bool discardUnsynced = false}) async {
     if (!_editable) return;
     if (operation == 'edit' && !d.dirty) return;
-    if (operation != 'edit' && d.dirty) return;
+    if (operation != 'edit' &&
+        d.dirty &&
+        !(operation == 'close' && discardUnsynced)) {
+      return;
+    }
     if (operation == 'save' &&
         !interactionValuesValid(
           d.view!['program'],
@@ -283,14 +325,19 @@ class _TemporaryInteractionSheetState extends State<TemporaryInteractionSheet>
       return false;
     }
     if (op == 'close') {
-      if (![
-            'interaction_presentation_closed',
-            'interaction_already_inactive',
-          ].contains(ack['fact']) ||
-          ack['revision'] < expected ||
-          ack['revision'] > expected + 1) {
-        return false;
+      final revision = switch (ack['fact']) {
+        'interaction_presentation_closed' => expected + 1,
+        'interaction_already_inactive' => expected,
+        _ => null,
+      };
+      if (revision == null || ack['revision'] != revision) return false;
+      // Keep unsynced input until an exact acknowledgement, including recovery
+      // by query after a lost reply. The close request never carries the input.
+      if (d.dirty) {
+        d.values = Map<String, dynamic>.from(d.view!['draft']['values']);
+        _syncControllers();
       }
+      _expiry?.cancel();
       d.closed = true;
       d.stale = true;
       d.message = '临时会话已关闭，已保存的本地副本不会被删除。';
@@ -341,7 +388,7 @@ class _TemporaryInteractionSheetState extends State<TemporaryInteractionSheet>
           _acceptAck(result['ack'])) {
         revision = result['ack']['revision'];
       } else if (result['status'] == 'not_started' && result.length == 2) {
-        d.message = '尚未观察到该命令完成。保留原编号，不另发保存请求。';
+        d.message = '尚未观察到该命令完成。保留原编号，不重发。';
       } else {
         throw const ApiFailure(502, 'invalid_command_query');
       }
@@ -544,9 +591,7 @@ class _TemporaryInteractionSheetState extends State<TemporaryInteractionSheet>
                 ),
               TextButton(
                 key: const Key('interaction-close'),
-                onPressed: _editable && !d.dirty
-                    ? () => _mutate('close')
-                    : null,
+                onPressed: _editable ? _close : null,
                 child: const Text('结束临时会话（不删除已保存副本）'),
               ),
             ],

@@ -23,86 +23,164 @@ abstract class SenseCapture {
 
 /// Actual platform adapters. Widget fakes do not validate device hardware.
 class PlatformSenseCapture implements SenseCapture {
-  final AudioRecorder _recorder = AudioRecorder();
+  // A vision-only or unopened route must not allocate a native audio recorder.
+  AudioRecorder? _recorder;
   StreamSubscription<Uint8List>? _stream;
-  final List<int> _pcm = [];
+  // Copy incoming chunks immediately: a platform may reuse its byte buffer.
+  // Keep only packed bytes and transfer them without a full conversion.
+  final _pcm = BytesBuilder(copy: true);
+  static const _maxPcmBytes = 480000;
   bool _failed = false, _disposed = false;
   int _generation = 0;
+  int? _stoppingGeneration;
+  Future<void> _pending = Future<void>.value();
+  Future<void>? _disposal;
+
+  // The plugin serializes individual calls, not our multi-step capture rounds.
+  Future<T> _enqueue<T>(Future<T> Function() action) {
+    final result = _pending.then((_) => action());
+    _pending = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return result;
+  }
+
+  int _invalidate() {
+    _pcm.clear();
+    return ++_generation;
+  }
+
+  bool _owns(int generation) => !_disposed && generation == _generation;
+
+  void _checkOwner(int generation) {
+    if (!_owns(generation)) throw StateError('capture_cancelled');
+  }
+
+  Future<void> _detach() async {
+    final old = _stream;
+    _stream = null;
+    await old?.cancel();
+  }
+
+  void _failRecording(int generation, AudioRecorder recorder) {
+    if (!_owns(generation) || _failed) return;
+    _failed = true;
+    _pcm.clear();
+    // Serialize teardown with stop/replacement; repeated errors from this
+    // stream should not enqueue repeated native cancellations.
+    unawaited(
+      _enqueue(() async {
+        if (!_owns(generation) || _stream == null) return;
+        await recorder.cancel();
+        await _detach();
+      }).catchError((_) {
+        // If cancellation failed, an explicit stop or later lifecycle action
+        // can still clean up the recorder. Failed bytes never become a WAV.
+      }),
+    );
+  }
+
   @override
   Future<CapturedSense?> photograph(BuildContext context) =>
       Navigator.of(context).push<CapturedSense>(
         MaterialPageRoute(builder: (_) => const CameraCapturePage()),
       );
+
   @override
-  Future<void> startHearing() async {
-    await cancel();
+  Future<void> startHearing() {
+    if (_disposed) return Future<void>.error(StateError('capture_disposed'));
+    final generation = _invalidate();
+    return _enqueue(() async {
+      _checkOwner(generation);
+      await _detach();
+      await _recorder?.cancel();
+      _checkOwner(generation);
+      final recorder = _recorder ??= AudioRecorder();
+      final permitted = await recorder.hasPermission();
+      _checkOwner(generation);
+      if (!permitted) throw StateError('microphone_permission_denied');
+
+      final source = await recorder.startStream(
+        const RecordConfig(
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: 16000,
+          numChannels: 1,
+        ),
+      );
+      // A superseding start, cancellation or disposal is already queued.
+      _checkOwner(generation);
+      _failed = false;
+      _stream = source.listen(
+        (chunk) {
+          if (!_owns(generation) || _failed) return;
+          // 15 seconds at 16kHz, mono signed PCM16.
+          if (chunk.length > _maxPcmBytes - _pcm.length) {
+            _failRecording(generation, recorder);
+          } else {
+            _pcm.add(chunk);
+          }
+        },
+        onError: (_) => _failRecording(generation, recorder),
+        onDone: () {
+          // The plugin closes the stream during an explicit stop as well as
+          // when the platform ends independently. Only the latter fails.
+          if (_stoppingGeneration != generation) {
+            _failRecording(generation, recorder);
+          }
+        },
+      );
+    });
+  }
+
+  @override
+  Future<CapturedSense?> stopHearing() {
     final generation = _generation;
-    if (_disposed) throw StateError('capture_disposed');
-    if (!await _recorder.hasPermission()) {
-      throw StateError('microphone_permission_denied');
-    }
-    if (_disposed || generation != _generation) {
-      throw StateError('capture_cancelled');
-    }
-    _failed = false;
-    final source = await _recorder.startStream(
-      const RecordConfig(
-        encoder: AudioEncoder.pcm16bits,
-        sampleRate: 16000,
-        numChannels: 1,
-      ),
-    );
-    if (_disposed || generation != _generation) {
-      await _recorder.cancel();
-      throw StateError('capture_cancelled');
-    }
-    _stream = source.listen(
-      (chunk) {
-        // 15 seconds at 16kHz, mono signed PCM16. Never retain unlimited media.
-        if (_pcm.length + chunk.length > 480000) {
-          _failed = true;
-          unawaited(_recorder.cancel().catchError((_) {}));
-        } else if (!_failed) {
-          _pcm.addAll(chunk);
+    return _enqueue(() async {
+      _checkOwner(generation);
+      final recorder = _recorder;
+      if (_stream == null || recorder == null) {
+        throw StateError('audio_capture_failed_or_limit');
+      }
+      _stoppingGeneration = generation;
+      try {
+        await recorder.stop();
+        _checkOwner(generation);
+        if (_failed || _pcm.isEmpty || _pcm.length.isOdd) {
+          throw StateError('audio_capture_failed_or_limit');
         }
-      },
-      onError: (_) {
-        _failed = true;
-      },
-    );
+        return CapturedSense(pcm16Wav(_pcm.takeBytes()), 'audio/wav');
+      } finally {
+        // A replacement cannot begin until this operation has finished.
+        _stoppingGeneration = null;
+        _pcm.clear();
+        await _detach();
+      }
+    });
   }
 
   @override
-  Future<CapturedSense?> stopHearing() async {
-    await _recorder.stop();
-    await _stream?.cancel();
-    _stream = null;
-    if (_failed || _pcm.isEmpty || _pcm.length.isOdd) {
-      _pcm.clear();
-      throw StateError('audio_capture_failed_or_limit');
-    }
-    final data = Uint8List.fromList(_pcm);
-    _pcm.clear();
-    return CapturedSense(pcm16Wav(data), 'audio/wav');
+  Future<void> cancel() {
+    if (_disposed) return _disposal ?? Future<void>.value();
+    _invalidate();
+    return _enqueue(() async {
+      await _detach();
+      await _recorder?.cancel();
+    });
   }
 
   @override
-  Future<void> cancel() async {
-    _generation++;
-    await _stream?.cancel();
-    _stream = null;
-    _pcm.clear();
-    await _recorder.cancel();
-  }
-
-  @override
-  Future<void> dispose() async {
+  Future<void> dispose() {
+    if (_disposed) return _disposal!;
     _disposed = true;
-    try {
-      await cancel();
-    } finally {
-      await _recorder.dispose();
-    }
+    _invalidate();
+    return _disposal = _enqueue(() async {
+      final recorder = _recorder;
+      _recorder = null;
+      try {
+        await _detach();
+        await recorder?.cancel();
+      } finally {
+        await recorder?.dispose();
+      }
+    });
   }
 }
 
@@ -233,6 +311,8 @@ class _CameraCapturePageState extends State<CameraCapturePage>
     }
   }
 
+  static const _maxPhotoBytes = 4 * 1024 * 1024;
+
   Future<void> _take() async {
     final session = _session;
     if (!_active || !_ready || _taking || session == null) return;
@@ -242,13 +322,29 @@ class _CameraCapturePageState extends State<CameraCapturePage>
       late Uint8List bytes;
       try {
         if (!_active) return;
-        bytes = await file.readAsBytes();
+        final size = await file.length();
         if (!_active) return;
+        if (size > _maxPhotoBytes) throw StateError('image_too_large');
+        if (size <= 0) throw StateError('empty_image');
+        // Bound the read itself, not just the accepted result. On web the
+        // range is sliced before it is materialized into an array buffer.
+        final buffer = Uint8List(size);
+        var offset = 0;
+        await for (final chunk in file.openRead(0, size)) {
+          if (!_active) return;
+          if (chunk.length > size - offset) throw StateError('size_changed');
+          buffer.setRange(offset, offset + chunk.length, chunk);
+          offset += chunk.length;
+        }
+        if (!_active) return;
+        if (offset != size || await file.length() != size) {
+          throw StateError('size_changed');
+        }
+        bytes = buffer;
       } finally {
         await removeCaptureTemporaryFile(file.path);
       }
       if (!_active) return;
-      if (bytes.length > 4 * 1024 * 1024) throw StateError('image_too_large');
       final jpeg = bytes.length > 3 && bytes[0] == 255 && bytes[1] == 216;
       final png = bytes.length > 8 && bytes[0] == 137 && bytes[1] == 80;
       if (!jpeg && !png) throw StateError('unsupported_image_format');
