@@ -26,6 +26,8 @@ import 'temporary_interaction.dart';
 import 'interaction_contract.dart';
 import 'text_interaction.dart';
 import 'text_interaction_sheet.dart';
+import 'reading_surface.dart';
+import 'reading_contract.dart';
 
 /// Host runtime presentation intents, not permissions, captured speech or model code.
 enum CreatureIntent {
@@ -49,9 +51,9 @@ enum CreaturePresentationResult {
 
 // The getter revokes authority synchronously even when UI notifications/removal
 // must wait until after build. The old source notifier alone is never authority.
-class _RestaurantRouteAccess extends ChangeNotifier
+class _BoundRouteAccess extends ChangeNotifier
     implements ValueListenable<bool> {
-  _RestaurantRouteAccess(this.source, this.bindingCurrent) {
+  _BoundRouteAccess(this.source, this.bindingCurrent) {
     source.addListener(_sourceChanged);
   }
   final ValueListenable<bool> source;
@@ -103,7 +105,89 @@ class RestaurantDevTarget {
       sceneRevision <= 9007199254740991;
 }
 
+/// An explicitly requested, in-process appearance edit. It cannot carry
+/// reading content, a new anchor, or navigation controls.
+class LocalReadingAppearanceEdit {
+  const LocalReadingAppearanceEdit({
+    required this.expectedRevision,
+    this.background,
+    this.fontRef,
+    this.textScalePermille,
+  });
+
+  final int expectedRevision;
+  final String? background, fontRef;
+  final int? textScalePermille;
+}
+
+/// Local, single-use handle to refresh the appearance of one reading route.
+class LocalReadingAppearanceHandle {
+  bool _bound = false;
+  bool Function(Map<String, dynamic>)? _apply;
+  bool apply(Map<String, dynamic> snapshot) => _apply?.call(snapshot) ?? false;
+
+  bool Function(LocalReadingAppearanceEdit)? _edit;
+  bool edit(LocalReadingAppearanceEdit request) =>
+      _edit?.call(request) ?? false;
+}
+
+/// An explicit scroll destination in one exact source, not a page-relative turn.
+class LocalReadingGoTo {
+  const LocalReadingGoTo({
+    required this.expectedRevision,
+    required this.resourceId,
+    required this.contentDigest,
+    required this.blockId,
+    required this.scalarOffset,
+  });
+
+  final int expectedRevision, scalarOffset;
+  final String resourceId, contentDigest, blockId;
+}
+
+/// Optional local authority for one reading route, separate from appearance.
+class LocalReadingNavigationHandle {
+  bool _bound = false;
+  bool Function(LocalReadingGoTo)? _goTo;
+  bool goTo(LocalReadingGoTo request) => _goTo?.call(request) ?? false;
+}
+
 class CreatureHomeController {
+  Future<CreaturePresentationResult> Function(
+    Map<String, dynamic>,
+    Map<String, dynamic>,
+    Map<String, dynamic>,
+    String?,
+    LocalReadingAppearanceHandle?,
+    LocalReadingNavigationHandle?,
+    ReadingViewportProbe?,
+    ReadingContinuationHandle?,
+  )?
+  _presentLocalReading;
+
+  /// Explicitly provided local data. Does not fetch or save reading material.
+  Future<CreaturePresentationResult> presentLocalReading({
+    required Map<String, dynamic> resource,
+    required Map<String, dynamic> state,
+    required Map<String, dynamic> fonts,
+    String? coverTitle,
+    LocalReadingAppearanceHandle? appearance,
+    LocalReadingNavigationHandle? navigation,
+    ReadingViewportProbe? viewportProbe,
+    ReadingContinuationHandle? continuation,
+  }) =>
+      _presentLocalReading?.call(
+        resource,
+        state,
+        fonts,
+        coverTitle,
+        appearance,
+        navigation,
+        viewportProbe,
+        continuation,
+      ) ??
+      Future.value(CreaturePresentationResult.notAttached);
+
   Future<CreaturePresentationResult> Function()? _presentRestaurantConfirmation;
   Future<CreaturePresentationResult> presentRestaurantConfirmation() =>
       _presentRestaurantConfirmation?.call() ??
@@ -198,9 +282,11 @@ class CreatureHome extends StatefulWidget {
     this.enableTextInteraction = false,
     this.interactionAccess,
     this.restaurantDevTarget,
+    this.localReadingAccess,
   });
   final CreatureHomeController? controller;
   final RestaurantDevTarget? restaurantDevTarget;
+  final ValueListenable<bool>? localReadingAccess;
   final http.Client? client;
   final SenseCapture Function()? senseCaptureFactory;
   final bool enableHearingInteraction;
@@ -225,7 +311,7 @@ class _CreatureHomeState extends State<CreatureHome>
   final BoundMediaCaptions _captions = BoundMediaCaptions();
   Route<void>? _surface;
   Route<void>? _restaurantMenu;
-  _RestaurantRouteAccess? _restaurantRouteAccess;
+  _BoundRouteAccess? _restaurantRouteAccess, _readingRouteAccess;
   bool _restaurantBusy = false;
   bool get _restaurantEnabled =>
       const bool.fromEnvironment('SUMMON_RESTAURANT_DEV') &&
@@ -252,6 +338,7 @@ class _CreatureHomeState extends State<CreatureHome>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.interactionAccess?.addListener(_authenticationChanged);
+    widget.localReadingAccess?.addListener(_localReadingAccessChanged);
     _foreground =
         WidgetsBinding.instance.lifecycleState == null ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
@@ -262,10 +349,13 @@ class _CreatureHomeState extends State<CreatureHome>
     unawaited(_refreshUsage());
   }
 
-  Future<void> _refreshUsage() async {
+  Future<void> _refreshUsage({bool reconcilePending = true}) async {
     final round = ++_usageEpoch;
     try {
-      for (final entry in _presentationPending.entries.toList()) {
+      final pending = reconcilePending
+          ? _presentationPending.entries.toList()
+          : const <MapEntry<String, Map<String, dynamic>>>[];
+      for (final entry in pending) {
         try {
           final r = await _api.request('usage-query', {'commandId': entry.key});
           if (r['commandId'] == entry.key &&
@@ -285,6 +375,7 @@ class _CreatureHomeState extends State<CreatureHome>
           }
         } catch (_) {}
       }
+      if (!mounted || !_foreground || round != _usageEpoch) return;
       final raw = await _api.request('usage');
       if (!mounted || !_foreground || round != _usageEpoch) return;
       final history = validatedUsage(raw);
@@ -297,7 +388,9 @@ class _CreatureHomeState extends State<CreatureHome>
                   .toList(),
       );
     } catch (_) {
-      if (mounted && round == _usageEpoch) setState(() => _frequent = []);
+      if (mounted && _foreground && round == _usageEpoch) {
+        setState(() => _frequent = []);
+      }
     }
   }
 
@@ -454,6 +547,7 @@ class _CreatureHomeState extends State<CreatureHome>
       throw StateError('controller_already_attached');
     }
     controller._presentRestaurantConfirmation = _presentRestaurantConfirmation;
+    controller._presentLocalReading = _presentLocalReading;
     controller._presentDish = _presentDish;
     controller._presentTextDemand = _presentTextDemand;
     controller._refreshUsage = _refreshUsage;
@@ -469,6 +563,7 @@ class _CreatureHomeState extends State<CreatureHome>
   void _unbind(CreatureHomeController? controller) {
     if (controller?._present == _present) {
       controller!._presentRestaurantConfirmation = null;
+      controller._presentLocalReading = null;
       controller._presentDish = null;
       controller._presentTextDemand = null;
       controller._refreshUsage = null;
@@ -485,6 +580,11 @@ class _CreatureHomeState extends State<CreatureHome>
   @override
   void didUpdateWidget(CreatureHome old) {
     super.didUpdateWidget(old);
+    if (!identical(old.localReadingAccess, widget.localReadingAccess)) {
+      old.localReadingAccess?.removeListener(_localReadingAccessChanged);
+      widget.localReadingAccess?.addListener(_localReadingAccessChanged);
+      if (_readingRouteAccess != null) _dismiss();
+    }
     if (old.interactionAccess != widget.interactionAccess) {
       old.interactionAccess?.removeListener(_authenticationChanged);
       widget.interactionAccess?.addListener(_authenticationChanged);
@@ -508,16 +608,224 @@ class _CreatureHomeState extends State<CreatureHome>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final wasForeground = _foreground;
     _foreground = state == AppLifecycleState.resumed;
     _captions.setForeground(_foreground);
     if (!_foreground) {
+      if (wasForeground) _usageEpoch++;
+      if (_readingRouteAccess != null) _dismiss();
       _closeRestaurantMenu();
       _epoch++;
       _captions.clear();
+    } else if (!wasForeground) {
+      // An older display or response must not become current again on resume.
+      if (_frequent.isNotEmpty) setState(() => _frequent = []);
+      unawaited(_refreshUsage(reconcilePending: false));
     }
   }
 
+  void _localReadingAccessChanged() {
+    if (widget.localReadingAccess?.value != true &&
+        _readingRouteAccess != null) {
+      _dismiss();
+    }
+  }
+
+  Future<CreaturePresentationResult> _presentLocalReading(
+    Map<String, dynamic> resource,
+    Map<String, dynamic> state,
+    Map<String, dynamic> fonts,
+    String? coverTitle,
+    LocalReadingAppearanceHandle? appearance,
+    LocalReadingNavigationHandle? navigation,
+    ReadingViewportProbe? viewportProbe,
+    ReadingContinuationHandle? continuation,
+  ) async {
+    final access = widget.localReadingAccess;
+    if (access == null ||
+        (continuation != null &&
+            (viewportProbe == null || continuation.hasBeenBound)) ||
+        appearance?._bound == true ||
+        navigation?._bound == true ||
+        !access.value ||
+        !_foreground ||
+        _surface != null ||
+        _restaurantMenu != null ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return CreaturePresentationResult.blocked;
+    }
+    final r = validatedReadingResource(resource);
+    final s = validatedReadingState(r, state);
+    if (r == null ||
+        s == null ||
+        !readingFontAvailable(s['presentation'], fonts)) {
+      return CreaturePresentationResult.unavailable;
+    }
+    final safeFonts = Map<String, dynamic>.unmodifiable({
+      'installedFontIds': List<String>.unmodifiable(fonts['installedFontIds']),
+    });
+    final epoch = ++_epoch;
+    final localAccess = _BoundRouteAccess(
+      access,
+      () => _current(epoch) && identical(widget.localReadingAccess, access),
+    );
+    _readingRouteAccess = localAccess;
+    final snapshots = ValueNotifier(s);
+    Route<void>? route;
+    var alignAnchorAtTop = false;
+    bool isActive() =>
+        localAccess.value &&
+        route != null &&
+        identical(_surface, route) &&
+        route.isCurrent;
+
+    bool applyAnchor({
+      required int revision,
+      required String blockId,
+      required int scalarOffset,
+      required bool alignAtTop,
+    }) {
+      final prior = snapshots.value;
+      if (!isActive() ||
+          revision != prior['revision'] ||
+          (!alignAtTop &&
+              prior['anchor']['blockId'] == blockId &&
+              prior['anchor']['scalarOffset'] == scalarOffset)) {
+        return false;
+      }
+      final next = validatedReadingState(r, {
+        ...prior,
+        'revision': revision + 1,
+        'anchor': {'blockId': blockId, 'scalarOffset': scalarOffset},
+      });
+      if (next == null) return false;
+      alignAnchorAtTop = alignAtTop;
+      snapshots.value = next;
+      return true;
+    }
+
+    void retire() {
+      appearance?._apply = null;
+      appearance?._edit = null;
+      navigation?._goTo = null;
+      snapshots.dispose();
+      localAccess.dispose();
+      if (identical(_readingRouteAccess, localAccess)) {
+        _readingRouteAccess = null;
+      }
+    }
+
+    final result = _show(
+      ValueListenableBuilder<bool>(
+        valueListenable: localAccess,
+        builder: (_, allowed, _) => allowed
+            ? ValueListenableBuilder<Map<String, dynamic>>(
+                valueListenable: snapshots,
+                builder: (_, state, _) => ReadingSurface(
+                  resource: r,
+                  readingState: state,
+                  fontCapabilities: safeFonts,
+                  coverTitle: coverTitle,
+                  access: localAccess,
+                  viewportProbe: viewportProbe,
+                  continuation: continuation,
+                  alignAnchorAtTop: alignAnchorAtTop,
+                  onContinue: continuation == null
+                      ? null
+                      : (observation, next) {
+                          if (observation.resourceId != r['resourceId'] ||
+                              observation.contentDigest != r['contentDigest']) {
+                            return false;
+                          }
+                          return applyAnchor(
+                            revision: observation.revision,
+                            blockId: next.blockId,
+                            scalarOffset: next.scalarOffset,
+                            alignAtTop: true,
+                          );
+                        },
+                ),
+              )
+            : const SizedBox.shrink(),
+      ),
+      epoch,
+      onRetired: retire,
+      refreshUsageOnRetire: false,
+    );
+    if (result != CreaturePresentationResult.shown) {
+      retire();
+    } else {
+      route = _surface;
+
+      if (appearance != null) {
+        appearance._bound = true;
+        bool refresh(Map<String, dynamic> raw) {
+          if (!isActive()) return false;
+          final prior = snapshots.value;
+          final next = validatedReadingState(r, raw);
+          if (next == null ||
+              next['revision'] != (prior['revision'] as int) + 1 ||
+              interactionCanonical(next['anchor']) !=
+                  interactionCanonical(prior['anchor'])) {
+            return false;
+          }
+          final style = next['presentation'], oldStyle = prior['presentation'];
+          if (style['fontRef'] != 'SummonPreviewSC' ||
+              !readingFontAvailable(style, safeFonts) ||
+              style['flow'] != oldStyle['flow'] ||
+              style['pageControls'] != oldStyle['pageControls']) {
+            return false;
+          }
+          snapshots.value = next;
+          return true;
+        }
+
+        appearance._apply = refresh;
+        appearance._edit = (request) {
+          if (!isActive()) return false;
+          final prior = snapshots.value;
+          final revision = prior['revision'] as int;
+          if (request.expectedRevision != revision) return false;
+          final style = prior['presentation'] as Map<String, dynamic>;
+          final changes = <String, dynamic>{
+            if (request.background != null) 'background': request.background,
+            if (request.fontRef != null) 'fontRef': request.fontRef,
+            if (request.textScalePermille != null)
+              'textScalePermille': request.textScalePermille,
+          };
+          if (changes.entries.every((e) => style[e.key] == e.value)) {
+            return false;
+          }
+          return refresh({
+            ...prior,
+            'revision': revision + 1,
+            'presentation': {...style, ...changes},
+          });
+        };
+      }
+      if (navigation != null) {
+        navigation._bound = true;
+        navigation._goTo = (request) {
+          if (!isActive() ||
+              request.resourceId != r['resourceId'] ||
+              request.contentDigest != r['contentDigest']) {
+            return false;
+          }
+          return applyAnchor(
+            revision: request.expectedRevision,
+            blockId: request.blockId,
+            scalarOffset: request.scalarOffset,
+            alignAtTop: false,
+          );
+        };
+      }
+    }
+    return result;
+  }
+
   void _dismiss() {
+    _readingRouteAccess?.retire();
+    _readingRouteAccess = null;
     _restaurantRouteAccess?.retire();
     _restaurantRouteAccess = null;
     _closeRestaurantMenu();
@@ -687,7 +995,7 @@ class _CreatureHomeState extends State<CreatureHome>
           frame['sceneRevision'] != target.sceneRevision) {
         return CreaturePresentationResult.stale;
       }
-      final routeAccess = _RestaurantRouteAccess(
+      final routeAccess = _BoundRouteAccess(
         access,
         () =>
             _current(epoch) &&
@@ -946,22 +1254,31 @@ class _CreatureHomeState extends State<CreatureHome>
     String sessionId,
     Map<String, dynamic>? expected, {
     Map<String, dynamic>? hearingSource,
+    Route<void>? hearingOrigin,
+    bool Function()? hearingMayOpen,
     Map<String, dynamic>? textSource,
     int? textAuthEpoch,
     String? returnDraft,
     bool explicitUsage = false,
     bool usageDiscovery = false,
   }) async {
-    if (!_foreground || _surface != null || !interactionId(sessionId)) {
+    bool matchesOrigin() => hearingOrigin == null
+        ? _surface == null
+        : identical(_surface, hearingOrigin) &&
+              hearingOrigin.isCurrent &&
+              hearingMayOpen?.call() == true;
+
+    if (!_foreground || !matchesOrigin() || !interactionId(sessionId)) {
       return CreaturePresentationResult.blocked;
     }
     final epoch = ++_epoch;
+    bool current() => _current(epoch) && matchesOrigin();
     final sessions = widget.controller?._interactions ?? _localInteractions;
     final existing = sessions[sessionId]?.presented == true
         ? sessions[sessionId]
         : null;
     CreaturePresentationResult history() {
-      if (!_current(epoch)) return CreaturePresentationResult.stale;
+      if (!current()) return CreaturePresentationResult.stale;
       if (hearingSource != null || existing?.view == null) {
         return CreaturePresentationResult.blocked;
       }
@@ -995,7 +1312,7 @@ class _CreatureHomeState extends State<CreatureHome>
     if (existing?.pending != null || existing?.closed == true) return history();
     try {
       final state = await _api.request('state');
-      if (!_current(epoch)) return CreaturePresentationResult.stale;
+      if (!current()) return CreaturePresentationResult.stale;
       if (hearingSource != null &&
           !_hearingSourceAllowed(state, hearingSource)) {
         return CreaturePresentationResult.blocked;
@@ -1012,7 +1329,7 @@ class _CreatureHomeState extends State<CreatureHome>
       }
       if (existing?.view == null && !usageDiscovery && textSource == null) {
         final pointer = await _api.interactionCurrent();
-        if (!_current(epoch)) return CreaturePresentationResult.stale;
+        if (!current()) return CreaturePresentationResult.stale;
         if (pointer == null ||
             pointer['sessionId'] != sessionId ||
             interactionCanonical(pointer['context']) !=
@@ -1023,7 +1340,7 @@ class _CreatureHomeState extends State<CreatureHome>
       final raw = await _api.request('interaction-read', {
         'sessionId': sessionId,
       });
-      if (!_current(epoch)) return CreaturePresentationResult.stale;
+      if (!current()) return CreaturePresentationResult.stale;
       final view = validatedInteractionSession(
         raw,
         sessionId: sessionId,
@@ -1035,7 +1352,7 @@ class _CreatureHomeState extends State<CreatureHome>
       }
       if (existing?.view != null) {
         final latest = await _api.request('state');
-        if (!_current(epoch)) return CreaturePresentationResult.stale;
+        if (!current()) return CreaturePresentationResult.stale;
         if (!_resumeAllowed(latest, existing!) ||
             interactionCanonical(view) != interactionCanonical(existing.view)) {
           existing.resumeReadOnly = true;
@@ -1044,7 +1361,7 @@ class _CreatureHomeState extends State<CreatureHome>
       }
       if (usageDiscovery) {
         final latest = await _api.request('state');
-        if (!_current(epoch)) return CreaturePresentationResult.stale;
+        if (!current()) return CreaturePresentationResult.stale;
         if (_frame(latest) == null ||
             interactionCanonical(latest['context']) !=
                 interactionCanonical(view['context'])) {
@@ -1053,14 +1370,14 @@ class _CreatureHomeState extends State<CreatureHome>
       }
       if (hearingSource != null) {
         final latest = await _api.request('state');
-        if (!_current(epoch)) return CreaturePresentationResult.stale;
+        if (!current()) return CreaturePresentationResult.stale;
         if (!_hearingSourceAllowed(latest, hearingSource)) {
           return CreaturePresentationResult.blocked;
         }
       }
       if (textSource != null) {
         final latest = await _api.request('state');
-        if (!_current(epoch) ||
+        if (!current() ||
             textAuthEpoch != _authEpoch ||
             !(widget.interactionAccess?.value ?? true) ||
             _frame(latest) == null ||
@@ -1112,6 +1429,7 @@ class _CreatureHomeState extends State<CreatureHome>
           },
         ),
         epoch,
+        replacing: hearingOrigin,
       );
       if (result == CreaturePresentationResult.shown) {
         recovery.presented = true;
@@ -1134,7 +1452,7 @@ class _CreatureHomeState extends State<CreatureHome>
       }
       return existing?.view != null
           ? history()
-          : (_current(epoch)
+          : (current()
                 ? CreaturePresentationResult.unavailable
                 : CreaturePresentationResult.stale);
     }
@@ -1242,25 +1560,27 @@ class _CreatureHomeState extends State<CreatureHome>
               onReturnToDraft: returnDraft == null
                   ? null
                   : (source) => _returnToRetained(source, returnDraft),
-              onOpenInteraction: (source, session, binding, event) async {
-                final route = ModalRoute.of(source);
-                if (!_foreground ||
-                    route == null ||
-                    !route.isCurrent ||
-                    !identical(route, _surface)) {
-                  return false;
-                }
-                // Only the explicitly confirmed originating hearing route.
-                _dismiss();
-                return await _presentInteraction(
-                      session,
-                      binding,
-                      hearingSource: event,
-                      explicitUsage: true,
-                      returnDraft: returnDraft,
-                    ) ==
-                    CreaturePresentationResult.shown;
-              },
+              onOpenInteraction:
+                  (source, session, binding, event, mayOpen) async {
+                    final route = ModalRoute.of(source);
+                    if (!_foreground ||
+                        route == null ||
+                        !route.isCurrent ||
+                        !identical(route, _surface)) {
+                      return false;
+                    }
+                    // Keep the hearing route until the exact draft has been verified.
+                    return await _presentInteraction(
+                          session,
+                          binding,
+                          hearingSource: event,
+                          hearingOrigin: route,
+                          hearingMayOpen: mayOpen,
+                          explicitUsage: true,
+                          returnDraft: returnDraft,
+                        ) ==
+                        CreaturePresentationResult.shown;
+                  },
             ),
             epoch,
           );
@@ -1291,8 +1611,13 @@ class _CreatureHomeState extends State<CreatureHome>
     Widget surface,
     int epoch, {
     VoidCallback? onRetired,
+    Route<void>? replacing,
+    bool refreshUsageOnRetire = true,
   }) {
-    if (!_current(epoch) || ModalRoute.of(context)?.isCurrent == false) {
+    if (!_current(epoch) ||
+        (replacing == null
+            ? ModalRoute.of(context)?.isCurrent == false
+            : !identical(_surface, replacing) || !replacing.isCurrent)) {
       if (_surface == null) {
         _interactionVisible = false;
         _visibleInteraction = null;
@@ -1301,14 +1626,18 @@ class _CreatureHomeState extends State<CreatureHome>
     }
     final route = MaterialPageRoute<void>(builder: (_) => surface);
     _surface = route;
-    Navigator.of(context).push(route).then((_) {
+    final navigator = Navigator.of(context);
+    final completion = replacing == null
+        ? navigator.push(route)
+        : navigator.pushReplacement<void, void>(route);
+    completion.then((_) {
       onRetired?.call();
       if (identical(_surface, route)) {
         _surface = null;
         _interactionVisible = false;
         _visibleInteraction = null;
         _epoch++;
-        unawaited(_refreshUsage());
+        if (refreshUsageOnRetire) unawaited(_refreshUsage());
       }
     });
     return CreaturePresentationResult.shown;
@@ -1316,6 +1645,7 @@ class _CreatureHomeState extends State<CreatureHome>
 
   @override
   void dispose() {
+    _readingRouteAccess?.retire();
     _restaurantRouteAccess?.retire();
     _closeRestaurantMenu();
     _epoch++;
@@ -1323,6 +1653,7 @@ class _CreatureHomeState extends State<CreatureHome>
     _unbind(widget.controller);
     _captions.dispose();
     widget.interactionAccess?.removeListener(_authenticationChanged);
+    widget.localReadingAccess?.removeListener(_localReadingAccessChanged);
     WidgetsBinding.instance.removeObserver(this);
     if (widget.client == null) _client.close();
     super.dispose();
@@ -1382,26 +1713,31 @@ class _CreatureHomeState extends State<CreatureHome>
     body: SafeArea(
       child: Center(
         child: SingleChildScrollView(
-          child: AnimatedBuilder(
-            animation: _captions,
-            builder: (_, _) => Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_restaurantEnabled)
-                  GestureDetector(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ValueListenableBuilder<bool>(
+                valueListenable: _captions.speakingChanges,
+                builder: (_, speaking, _) {
+                  final avatar = StandInAvatar(speaking: speaking);
+                  if (!_restaurantEnabled) return avatar;
+                  return GestureDetector(
                     key: const Key('restaurant-dev-avatar'),
                     onLongPress: _openRestaurantMenu,
-                    child: StandInAvatar(speaking: _captions.speaking),
-                  )
-                else
-                  StandInAvatar(speaking: _captions.speaking),
-                if (_captions.visible)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 24),
-                    child: MediaCaptionView(captions: _captions),
-                  ),
-              ],
-            ),
+                    child: avatar,
+                  );
+                },
+              ),
+              AnimatedBuilder(
+                animation: _captions,
+                builder: (_, _) => _captions.visible
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 24),
+                        child: MediaCaptionView(captions: _captions),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
           ),
         ),
       ),

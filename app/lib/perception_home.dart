@@ -51,6 +51,7 @@ class _PerceptionHomeState extends State<PerceptionHome>
   int _epoch = 0;
   Timer? _recordLimit;
   bool _cameraSession = false, _startingCapture = false;
+  bool _preparingHearing = false;
   String _status = '先在设置中连接自己的服务，再明确允许主体使用听觉或视觉。';
   Map<String, dynamic>? get _subject {
     for (final c in _creatures) {
@@ -73,21 +74,45 @@ class _PerceptionHomeState extends State<PerceptionHome>
     WidgetsBinding.instance.addObserver(this);
   }
 
-  Future<void> _discard() async {
+  bool get _hasHearing =>
+      _preparingHearing ||
+      _startingCapture ||
+      _recording ||
+      _modality == 'hearing';
+
+  void _retireCapture({String? notice}) {
     _epoch++;
     _recordLimit?.cancel();
     _recordLimit = null;
-    if (mounted) {
-      setState(() {
-        _recording = false;
-        _pending = null;
-        _modality = null;
-      });
-    }
+    _recording = false;
+    _pending = null;
+    _modality = null;
+    if (notice != null) _status = notice;
+  }
+
+  Future<void> _cancelNative() async {
     try {
       await _capture.cancel();
     } catch (_) {
       /* No automatic restart after platform denial. */
+    }
+  }
+
+  Future<void> _discard({String? notice}) async {
+    setState(() => _retireCapture(notice: notice));
+    await _cancelNative();
+  }
+
+  static const _hearingRetired = '本次录音已取消，未发送。返回后请重新录音。';
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) == false && _hasHearing) {
+      // The parent route remains mounted. Invalidate its capture synchronously
+      // before a late permission or stop result can repopulate the UI.
+      _retireCapture(notice: _hearingRetired);
+      unawaited(_cancelNative());
     }
   }
 
@@ -98,7 +123,7 @@ class _PerceptionHomeState extends State<PerceptionHome>
       return;
     }
     if (state != AppLifecycleState.resumed) {
-      unawaited(_discard());
+      unawaited(_discard(notice: _hasHearing ? _hearingRetired : null));
     }
   }
 
@@ -245,11 +270,25 @@ class _PerceptionHomeState extends State<PerceptionHome>
 
   Future<void> _start() async {
     if (!_granted('hearing') || !_available('hearing')) return;
-    await _discard();
+    _preparingHearing = true;
+    final discard = _discard();
     final epoch = _epoch;
+    try {
+      await discard;
+    } finally {
+      _preparingHearing = false;
+    }
+    if (!mounted ||
+        epoch != _epoch ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
     _startingCapture = true;
     try {
       await _capture.startHearing();
+    } catch (_) {
+      if (!mounted || epoch != _epoch) return;
+      rethrow;
     } finally {
       _startingCapture = false;
     }
@@ -275,11 +314,13 @@ class _PerceptionHomeState extends State<PerceptionHome>
     CapturedSense? media;
     try {
       media = await _capture.stopHearing();
+    } catch (_) {
+      if (!mounted || epoch != _epoch) return;
+      rethrow;
     } finally {
-      if (mounted) setState(() => _recording = false);
+      if (mounted && epoch == _epoch) setState(() => _recording = false);
     }
     if (!mounted || epoch != _epoch) return;
-    setState(() => _recording = false);
     if (media == null) return;
     if (media.bytes.length > 4 * 1024 * 1024) {
       throw const ApiFailure(413, 'media_too_large');

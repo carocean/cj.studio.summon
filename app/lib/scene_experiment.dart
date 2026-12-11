@@ -89,6 +89,7 @@ class SceneExperimentApi {
       'market-unsubscribe',
       'market-route',
       'market-cancel',
+      'market-receipt-status',
       'route-visible',
       'route-speak',
     ].contains(action)) {
@@ -99,7 +100,8 @@ class SceneExperimentApi {
         action.startsWith('dish-') ||
         action == 'usage' ||
         action.startsWith('usage-');
-    Future<http.Response> usageRequest() async {
+    final bounded = isUsage || action == 'market-receipt-status';
+    Future<http.Response> boundedRequest() async {
       final request = http.Request(body == null ? 'GET' : 'POST', uri)
         ..followRedirects = false;
       if (body != null) {
@@ -125,8 +127,8 @@ class SceneExperimentApi {
     }
 
     final response =
-        await (isUsage
-                ? usageRequest()
+        await (bounded
+                ? boundedRequest()
                 : body == null
                 ? client.get(uri)
                 : client.post(
@@ -145,7 +147,7 @@ class SceneExperimentApi {
               ),
             );
     final data = jsonDecode(utf8.decode(response.bodyBytes));
-    if (response.statusCode >= 400 || (isUsage && response.statusCode != 200)) {
+    if (response.statusCode >= 400 || (bounded && response.statusCode != 200)) {
       throw ApiFailure(
         response.statusCode,
         data is Map && data['error'] is String ? data['error'] : 'scene_failed',
@@ -159,7 +161,8 @@ class SceneExperimentApi {
         action.startsWith('sense') ||
         action == 'speak' ||
         action == 'route-speak' ||
-        action == 'focus-status') {
+        action == 'focus-status' ||
+        action == 'market-receipt-status') {
       if (data is! Map<String, dynamic>) {
         throw const ApiFailure(502, 'invalid_sense_response');
       }

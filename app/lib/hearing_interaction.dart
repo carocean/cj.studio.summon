@@ -126,13 +126,17 @@ Map<String, dynamic>? validatedHearingGeneration(dynamic r, Map source) {
         r['speech'] != null ||
         r['voiceAvailable'] != false ||
         r['replayed'] is! bool ||
-        r['plannerInvoked'] != !r['replayed']) {
+        r['plannerInvoked'] is! bool) {
       return null;
     }
     if (r['replayed']) {
-      if (r['kind'] != 'form' || r['modelId'] != null) return null;
+      if (r['kind'] != 'form' || r['modelId'] != null || r['plannerInvoked']) {
+        return null;
+      }
     } else {
-      if (r['modelId'] is! String ||
+      if (!r['plannerInvoked']) {
+        if (r['kind'] != 'none' || r['modelId'] != null) return null;
+      } else if (r['modelId'] is! String ||
           r['modelId'].trim().isEmpty ||
           r['modelId'].runes.length > 120 ||
           RegExp(r'[\x00-\x1f\x7f]').hasMatch(r['modelId'])) {
