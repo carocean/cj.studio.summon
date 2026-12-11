@@ -138,3 +138,138 @@ on purpose after a recognized withdrawal, then a no-form result on another
 fresh capture. The host preserves the draft in both cases. After explicit
 close, the separately recorded simple request may open an empty draft
 without saving. No commercial model, real microphone, or deployment is used.
+
+### Paired Mandarin withdrawal characterization (v0.4.0)
+
+An opt-in matrix keeps the same captured waveform and recognition settings
+while changing only whether the scene already holds an edited draft. The three
+archived synthetic recordings are: the request ending before any withdrawal,
+the whole turn with a short pause, and the same whole turn with a long pause.
+Verify their hashes through the test. Use Vosk 0.3.45 with the original
+`vosk-model-small-cn-0.22` model archive (SHA-256
+`3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba`).
+
+```sh
+SENSE_ASR_ENGINE=vosk SENSE_PYTHON=/path/to/python \
+  SENSE_VOSK_MODEL=/path/to/vosk-model-small-cn-0.22 \
+  SUMMON_TEST_WITHDRAWAL_MATRIX_DIR=/path/to/pinned-synthetic-wavs \
+  node --test runtime/test/hearing-withdrawal-matrix.test.js
+```
+
+With the pinned recognizer the exact phrase “不用了” was present for the
+short-pause withdrawal but not the long-pause or ended controls. An earlier
+baseline with the controlled always-form planner preserved every edited draft,
+but created a new empty draft in all three empty-scene cases.
+
+### Explicit final form withdrawal (v0.4.0)
+
+After validating the latest hearing observation, the host can consume it
+without calling the planner when the captured text is a standalone stop or
+an explicit final reversal of a direct Mandarin form request. This creates,
+edits, closes and saves no draft. The response is non-replayed
+`kind: "none"`, with `plannerInvoked: false`, `modelId: null`, and no
+creation, speech or verified semantics. The corresponding Flutter version
+reports that no new form was generated rather than attributing it to a model.
+
+The guard is deliberately narrow: questions, quoted text, a field-level
+restriction, and a subsequent replacement request are not withdrawn by this
+rule. The specific recognition of “表单” as “表带” only counts with both
+explicit final withdrawal cues and a direct preceding form request.
+In the pinned short-pause replay, generation is stopped with and without an
+existing draft. The ended control still generates; the long-pause replay
+remains unresolved because the recognizer did not preserve the exact wording.
+These are synthetic recordings and a deliberately controlled planner; this is
+not broad Mandarin understanding, native microphone, or device acceptance.
+
+### Offline long-pause segmentation experiment (v0.4.0)
+
+The previous matrix exposed a long-pause withdrawal that the unmodified
+recognizer missed. The opt-in diagnostic below compares the real current Vosk
+processor to a split at the midpoint of the longest interior quiet interval
+(at least 600 ms, 20-ms RMS frames, threshold 48 in 16-bit PCM). It preserves
+all samples and rejoins recognized text. For split cases it also transcribes
+the same whole waveform with the same preloaded model and tests the joined
+segments without inserted punctuation, so model loading and punctuation
+changes are visible controls. It calls the existing form-withdrawal guard
+unchanged. Nothing in the product invokes this diagnostic.
+
+```sh
+python3 -m unittest discover -s runtime/evaluation -p 'test_hearing_pause_pair.py'
+python3 runtime/evaluation/hearing-pause-pair.py \
+  /fixtures/Summon-ASR-regression-2026-12-08.zip \
+  /fixtures/Summon-Mandarin-repair-2026-12-08-2300.tar.gz \
+  /models/vosk-model-small-cn-0.22.zip /scratch/summon-pause \
+  > pause-results.jsonl
+```
+
+Use Node 24, Python with Vosk 0.3.45, and local FFmpeg. The script checks
+both fixture archives, their audio members and the model archive against
+exact SHA-256 digests. These recordings are artificial. The six additional
+wording cases are held out from this evaluation's threshold selection, not
+new speakers or general device acceptance. Non-withdrawal cases test false
+suppression; declining to stop does not prove that the planner understood a
+field restriction or correctly generated a replacement.
+
+Observed: 1/3 withdrawals stopped with the current processor versus 2/3
+with segmentation; neither stopped any of the 12 non-withdrawals. Only three
+recordings qualified for splitting. On the known long-pause case, splitting
+recovered “不用了” and the guard stopped even without extra punctuation.
+Whole-waveform decoding with the same preloaded model still missed it.
+The separate wording case remained a miss. One whole-processor transcript
+differed from the archived text, but both readings missed the same withdrawal.
+On this machine the three split inferences took about 35–42% longer than
+reusing the same model on the unsplit inputs (one run; not end-to-end latency).
+Keep it opt-in evaluation only until independent held-out recordings show
+broader gains and acceptable false suppression and latency.
+
+#### New pause-matched utterances (v0.4.0)
+
+A second diagnostic freezes eight new Mandarin utterance pairs (three
+withdrawals, five controls: restrict, replace, quote, question, continue).
+Each prefix/ending is synthesized once with the pinned Huayan voice; the
+same exact pieces are rendered with 120 ms and 1,250 ms of added silence.
+This controls the spoken words and audio across the pause lengths. It is
+an unseen wording experiment, not unseen voices or a device test.
+
+```sh
+# Use Python with piper-tts 1.9.0 and the matching pinned voice/config.
+python3 runtime/evaluation/make-new-pause-fixtures.py \
+  /models/zh_CN-huayan-medium.onnx /scratch/new-pause-wav
+# Use Python with Vosk 0.3.45, Node 24 and FFmpeg.
+python3 runtime/evaluation/score-new-pause-fixtures.py \
+  /scratch/new-pause-wav /models/vosk-model-small-cn-0.22.zip /scratch/models
+```
+
+The second script uses the same loaded recognizer model with fresh decoding
+state for each whole or split part, no inserted punctuation, and calls the
+unchanged production guard. The WAV manifest records exact bytes for replays;
+new TTS synthesis is not assumed byte-identical. The clips and big models are
+not bundled into the repository.
+
+On this new set, all eight long clips and no short clips qualified for
+splitting. Whole and split each recognized 2/6 withdrawal recordings
+(1/3 long) with 0/10 false stops. The two affected user-intent cases have
+different causes: the menu request is outside the current guard even with
+the exact words; in the parcel request the exact words would stop, but both
+decodes misrecognized the start of the request despite preserving the stop
+phrase. Split decoding was approximately 22–41% slower on these eight
+clips than whole decoding using the same loaded model (single run only).
+Do not enable segmentation or broaden the guard solely to fit these samples.
+
+### Opening the verified draft (v0.4.0)
+
+Choosing to view a generated temporary draft starts a read and context
+check, not an immediate route change. The original hearing screen stays
+present until the exact draft and observation are verified and the user
+is still waiting on that same screen. Cancellation, another capture,
+permission changes, or losing that route prevent a late result from
+opening. A failed verification does not auto-retry or silently clear an
+already-created server draft; opening, creating, and saving remain separate.
+
+```sh
+cd app
+flutter test --no-pub test/hearing_interaction_test.dart
+```
+
+The widget fixture exercises the real Home navigation with a local mock
+transport; it does not test a phone, microphone, or remote service.
