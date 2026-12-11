@@ -1,0 +1,290 @@
+{
+  "resource": {
+    "authorityGranted": false,
+    "blocks": [
+      {
+        "id": "first",
+        "text": "甲𠀀乙︀\r\n丙"
+      },
+      {
+        "id": "second",
+        "text": "丁"
+      }
+    ],
+    "contentDigest": "sha256:c805cbcb1aa411622303bd315de73a804fcdcdfe42e2853b4e96007644027391",
+    "provenance": {
+      "kind": "host-declared",
+      "referenceId": "synthetic-bytes"
+    },
+    "resourceId": "synthetic-fidelity",
+    "schema": "compiled-reading-resource.v1"
+  },
+  "evidence": {
+    "contentDigest": "sha256:c805cbcb1aa411622303bd315de73a804fcdcdfe42e2853b4e96007644027391",
+    "encoding": "utf-8",
+    "leadingBom": true,
+    "provenance": {
+      "kind": "host-declared",
+      "referenceId": "synthetic-bytes"
+    },
+    "ranges": [
+      {
+        "blockId": "first",
+        "endByte": 21,
+        "rawSliceSha256": "sha256:8873838bcdd32627e88ea6714cadd17aff679517f068faca4ad7b1d4cf75f278",
+        "startByte": 3
+      },
+      {
+        "blockId": "second",
+        "endByte": 30,
+        "rawSliceSha256": "sha256:a523477108776640c54354337aedafe01880168a1c7f76170ec5b79845e6263a",
+        "startByte": 27
+      }
+    ],
+    "rawByteLength": 30,
+    "rawSha256": "sha256:936de255ad8a7d09be4f5190fef7fef4028c6cc781090f0dbf53eb85b48599b6",
+    "resourceId": "synthetic-fidelity",
+    "schema": "utf8-excerpt-evidence.v1"
+  },
+  "capabilities": {
+    "installedFontIds": [
+      "SummonPreviewSC"
+    ]
+  },
+  "vectors": [
+    {
+      "state": {
+        "anchor": {
+          "blockId": "first",
+          "scalarOffset": 0
+        },
+        "contentDigest": "sha256:c805cbcb1aa411622303bd315de73a804fcdcdfe42e2853b4e96007644027391",
+        "presentation": {
+          "background": "#ffffff",
+          "flow": "scroll",
+          "fontRef": "SummonPreviewSC",
+          "pageControls": false,
+          "textScalePermille": 1000
+        },
+        "resourceId": "synthetic-fidelity",
+        "revision": 2,
+        "schema": "reading-state.v1"
+      },
+      "pink": {
+        "anchor": {
+          "blockId": "first",
+          "scalarOffset": 0
+        },
+        "contentDigest": "sha256:c805cbcb1aa411622303bd315de73a804fcdcdfe42e2853b4e96007644027391",
+        "presentation": {
+          "background": "#ffc0cb",
+          "flow": "scroll",
+          "fontRef": "SummonPreviewSC",
+          "pageControls": false,
+          "textScalePermille": 1800
+        },
+        "resourceId": "synthetic-fidelity",
+        "revision": 3,
+        "schema": "reading-state.v1"
+      },
+      "absoluteByte": 3,
+      "utf16": 0,
+      "caret": 0
+    },
+    {
+      "state": {
+        "anchor": {
+          "blockId": "first",
+          "scalarOffset": 2
+        },
+        "contentDigest": "sha256:c805cbcb1aa411622303bd315de73a804fcdcdfe42e2853b4e96007644027391",
+        "presentation": {
+          "background": "#ffffff",
+          "flow": "scroll",
+          "fontRef": "SummonPreviewSC",
+          "pageControls": false,
+          "textScalePermille": 1000
+        },
+        "resourceId": "synthetic-fidelity",
+        "revision": 2,
+        "schema": "reading-state.v1"
+      },
+      "pink": {
+        "anchor": {
+          "blockId": "first",
+          "scalarOffset": 2
+        },
+        "contentDigest": "sha256:c805cbcb1aa411622303bd315de73a804fcdcdfe42e2853b4e96007644027391",
+        "presentation": {
+          "background": "#ffc0cb",
+          "flow": "scroll",
+          "fontRef": "SummonPreviewSC",
+          "pageControls": false,
+          "textScalePermille": 1800
+        },
+        "resourceId": "synthetic-fidelity",
+        "revision": 3,
+        "schema": "reading-state.v1"
+      },
+      "absoluteByte": 10,
+      "utf16": 3,
+      "caret": 3
+    },
+    {
+      "state": {
+        "anchor": {
+          "blockId": "first",
+          "scalarOffset": 3
+        },
+        "contentDigest": "sha256:c805cbcb1aa411622303bd315de73a804fcdcdfe42e2853b4e96007644027391",
+        "presentation": {
+          "background": "#ffffff",
+          "flow": "scroll",
+          "fontRef": "SummonPreviewSC",
+          "pageControls": false,
+          "textScalePermille": 1000
+        },
+        "resourceId": "synthetic-fidelity",
+        "revision": 2,
+        "schema": "reading-state.v1"
+      },
+      "pink": {
+        "anchor": {
+          "blockId": "first",
+          "scalarOffset": 3
+        },
+        "contentDigest": "sha256:c805cbcb1aa411622303bd315de73a804fcdcdfe42e2853b4e96007644027391",
+        "presentation": {
+          "background": "#ffc0cb",
+          "flow": "scroll",
+          "fontRef": "SummonPreviewSC",
+          "pageControls": false,
+          "textScalePermille": 1800
+        },
+        "resourceId": "synthetic-fidelity",
+        "revision": 3,
+        "schema": "reading-state.v1"
+      },
+      "absoluteByte": 13,
+      "utf16": 4,
+      "caret": 3
+    },
+    {
+      "state": {
+        "anchor": {
+          "blockId": "first",
+          "scalarOffset": 5
+        },
+        "contentDigest": "sha256:c805cbcb1aa411622303bd315de73a804fcdcdfe42e2853b4e96007644027391",
+        "presentation": {
+          "background": "#ffffff",
+          "flow": "scroll",
+          "fontRef": "SummonPreviewSC",
+          "pageControls": false,
+          "textScalePermille": 1000
+        },
+        "resourceId": "synthetic-fidelity",
+        "revision": 2,
+        "schema": "reading-state.v1"
+      },
+      "pink": {
+        "anchor": {
+          "blockId": "first",
+          "scalarOffset": 5
+        },
+        "contentDigest": "sha256:c805cbcb1aa411622303bd315de73a804fcdcdfe42e2853b4e96007644027391",
+        "presentation": {
+          "background": "#ffc0cb",
+          "flow": "scroll",
+          "fontRef": "SummonPreviewSC",
+          "pageControls": false,
+          "textScalePermille": 1800
+        },
+        "resourceId": "synthetic-fidelity",
+        "revision": 3,
+        "schema": "reading-state.v1"
+      },
+      "absoluteByte": 17,
+      "utf16": 6,
+      "caret": 5
+    },
+    {
+      "state": {
+        "anchor": {
+          "blockId": "first",
+          "scalarOffset": 7
+        },
+        "contentDigest": "sha256:c805cbcb1aa411622303bd315de73a804fcdcdfe42e2853b4e96007644027391",
+        "presentation": {
+          "background": "#ffffff",
+          "flow": "scroll",
+          "fontRef": "SummonPreviewSC",
+          "pageControls": false,
+          "textScalePermille": 1000
+        },
+        "resourceId": "synthetic-fidelity",
+        "revision": 2,
+        "schema": "reading-state.v1"
+      },
+      "pink": {
+        "anchor": {
+          "blockId": "first",
+          "scalarOffset": 7
+        },
+        "contentDigest": "sha256:c805cbcb1aa411622303bd315de73a804fcdcdfe42e2853b4e96007644027391",
+        "presentation": {
+          "background": "#ffc0cb",
+          "flow": "scroll",
+          "fontRef": "SummonPreviewSC",
+          "pageControls": false,
+          "textScalePermille": 1800
+        },
+        "resourceId": "synthetic-fidelity",
+        "revision": 3,
+        "schema": "reading-state.v1"
+      },
+      "absoluteByte": 21,
+      "utf16": 8,
+      "caret": 8
+    },
+    {
+      "state": {
+        "anchor": {
+          "blockId": "second",
+          "scalarOffset": 0
+        },
+        "contentDigest": "sha256:c805cbcb1aa411622303bd315de73a804fcdcdfe42e2853b4e96007644027391",
+        "presentation": {
+          "background": "#ffffff",
+          "flow": "scroll",
+          "fontRef": "SummonPreviewSC",
+          "pageControls": false,
+          "textScalePermille": 1000
+        },
+        "resourceId": "synthetic-fidelity",
+        "revision": 2,
+        "schema": "reading-state.v1"
+      },
+      "pink": {
+        "anchor": {
+          "blockId": "second",
+          "scalarOffset": 0
+        },
+        "contentDigest": "sha256:c805cbcb1aa411622303bd315de73a804fcdcdfe42e2853b4e96007644027391",
+        "presentation": {
+          "background": "#ffc0cb",
+          "flow": "scroll",
+          "fontRef": "SummonPreviewSC",
+          "pageControls": false,
+          "textScalePermille": 1800
+        },
+        "resourceId": "synthetic-fidelity",
+        "revision": 3,
+        "schema": "reading-state.v1"
+      },
+      "absoluteByte": 27,
+      "utf16": 0,
+      "caret": 0
+    }
+  ]
+}
