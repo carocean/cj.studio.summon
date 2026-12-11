@@ -1,5 +1,7 @@
 # Summon Flutter client
 
+Prototype 0.19.0+19 accompanies runtime v0.4.0. The release contains source and locally exercised prototypes, not signed mobile packages or device/provider acceptance.
+
 Requires Flutter 3.50+ / Dart 3.14+, plus Node.js 22+ for the live client/server test. SDK sources: https://docs.flutter.dev/install and https://github.com/flutter/flutter . This project follows the current standalone `material_ui` package guidance: https://docs.flutter.dev/release/breaking-changes/material-ui-and-cupertino-ui .
 
 ```sh
