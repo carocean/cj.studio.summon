@@ -171,6 +171,112 @@ void main() {
       client.close();
     },
   );
+  for (final fullBackground in [false, true]) {
+    for (final oldFirst in [false, true]) {
+      testWidgets(
+        'foreground usage owns its own response: background=$fullBackground oldFirst=$oldFirst',
+        (t) async {
+          Future<void> paint() async {
+            // The idle avatar is animated and never settles by itself.
+            for (var i = 0; i < 4; i++) {
+              await t.pump(const Duration(milliseconds: 16));
+            }
+          }
+
+          final controller = CreatureHomeController();
+          final old = Completer<http.Response>(),
+              fresh = Completer<http.Response>();
+          final calls = <String>[];
+          final client = MockClient((r) async {
+            final action = r.url.path.split('/').last;
+            calls.add(action);
+            return switch (calls.length) {
+              1 => home.response(
+                history([item('creature', 'before', 'Before focus changed')]),
+              ),
+              2 => old.future,
+              3 => fresh.future,
+              _ => throw StateError('unexpected usage request'),
+            };
+          });
+          await t.pumpWidget(
+            MaterialApp(
+              home: CreatureHome(controller: controller, client: client),
+            ),
+          );
+          await paint();
+          expect(find.text('Before focus changed'), findsOneWidget);
+          final held = controller.refreshUsage();
+          await t.pump();
+          expect(calls, ['usage', 'usage']);
+
+          final path = [
+            AppLifecycleState.inactive,
+            if (fullBackground) ...[
+              AppLifecycleState.hidden,
+              AppLifecycleState.paused,
+            ],
+          ];
+          for (final state in path) {
+            t.binding.handleAppLifecycleStateChanged(state);
+          }
+          if (oldFirst) {
+            old.complete(
+              home.response(
+                history([item('creature', 'old', 'Retired usage reply')]),
+              ),
+            );
+            await held;
+          }
+          if (fullBackground) {
+            t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+            t.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.inactive,
+            );
+          }
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          await t.pump();
+          expect(calls, ['usage', 'usage', 'usage']);
+          expect(find.text('Before focus changed'), findsNothing);
+          expect(find.text('Retired usage reply'), findsNothing);
+
+          fresh.complete(
+            home.response(
+              history(
+                fullBackground
+                    ? []
+                    : [item('creature', 'new', 'Current usage reply')],
+              ),
+            ),
+          );
+          await paint();
+          if (!oldFirst) {
+            old.complete(
+              home.response(
+                history([item('creature', 'old', 'Retired usage reply')]),
+              ),
+            );
+            await held;
+            await paint();
+          }
+          expect(find.text('Retired usage reply'), findsNothing);
+          expect(
+            find.text('Current usage reply'),
+            fullBackground ? findsNothing : findsOneWidget,
+          );
+          if (fullBackground) {
+            expect(
+              t.widget<Scaffold>(find.byType(Scaffold)).bottomNavigationBar,
+              isNull,
+            );
+          }
+          expect(calls.length, 3);
+          await t.pumpWidget(const SizedBox());
+          client.close();
+        },
+      );
+    }
+  }
   for (final mode in [
     'empty',
     'below',

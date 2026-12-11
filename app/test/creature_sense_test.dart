@@ -188,9 +188,11 @@ Future<void> mount(
   CreatureVoicePlayer? voicePlayer,
   String creatureId = 'companion',
   String creatureName = '小伴',
+  GlobalKey<NavigatorState>? navigatorKey,
 }) async {
   await t.pumpWidget(
     MaterialApp(
+      navigatorKey: navigatorKey,
       home: CreatureSenseSheet(
         creatureId: creatureId,
         creatureName: creatureName,

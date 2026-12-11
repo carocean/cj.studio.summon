@@ -267,6 +267,7 @@ void main() {
           'expiresAt': DateTime.now().millisecondsSinceEpoch + 60000,
           'metadata': {'creatureGeneration': c['generation']},
         },
+        () => true,
       );
       await home.idle(t);
       expect(await result, true);

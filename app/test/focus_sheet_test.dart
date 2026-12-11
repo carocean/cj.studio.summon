@@ -8,16 +8,19 @@ import 'package:http/testing.dart';
 import 'package:summon_app/choice_form.dart';
 import 'package:summon_app/focus_sheet.dart';
 import 'package:summon_app/creature_workbench.dart';
+import 'package:summon_app/creature_home.dart';
 
 import 'scene_experiment_test.dart' show Lab;
 import 'creature_workbench_test.dart' as home;
 
 class FocusBackend {
   final calls = <String>[];
-  bool loseCreate = false;
+  bool loseCreate = false, loseSavedReply = false, failSceneAfterQuery = false;
+  bool cancelInHost = false, wrongQueryId = false, _queried = false;
+  String? submittedId;
   Map<String, dynamic> state = {
     'mode': 'deterministic-synthetic',
-    'creatures': [],
+    'creatures': Lab().state['creatures'],
     'primaryCreatureId': 'companion',
     'activeCreatureId': 'companion',
     'registryRevision': 1,
@@ -73,6 +76,21 @@ class FocusBackend {
     final action = req.url.path.split('/').last;
     calls.add(action);
     final body = req.method == 'POST' ? jsonDecode(req.body) : null;
+    if (action == 'usage') {
+      return http.Response(
+        jsonEncode({
+          'schema': 'real-usage-history.v1',
+          'items': [],
+          'learningSaturated': false,
+          'minUses': 2,
+          'sourceTrust': 'host-actions-and-client-presentation-reports',
+        }),
+        200,
+      );
+    }
+    if (action == 'state' && _queried && failSceneAfterQuery) {
+      throw Exception('scene unavailable');
+    }
     if (action == 'focus-grant') {
       expect(body['expectedRevision'], state['focus']['grant']['revision']);
       state['focus']['grant']['enabled'] = body['enabled'];
@@ -80,6 +98,7 @@ class FocusBackend {
       state['focus']['grant']['generation']++;
     }
     if (action == 'form-focus') {
+      submittedId = body['requestId'];
       if (loseCreate) throw Exception('lost');
       final p = plan(body['requestId'], body['values']);
       state['focus']['activePlan'] = p;
@@ -91,6 +110,7 @@ class FocusBackend {
           'planId': p['planId'],
         },
       ];
+      if (loseSavedReply) throw Exception('known host save; client reply lost');
     }
     if (action == 'focus-cancel') {
       if (state['focus']['activePlan'] != null) {
@@ -107,17 +127,28 @@ class FocusBackend {
       }
     }
     if (action == 'focus-status') {
+      _queried = true;
+      final id = body['requestId'];
+      final saved = state['focus']['activePlan'];
       return http.Response(
         jsonEncode({
-          'requestId': body['requestId'],
-          'status': 'not_started',
-          'plan': null,
+          'requestId': wrongQueryId ? 'different-request' : id,
+          'status': cancelInHost
+              ? 'cancelled'
+              : saved?['requestId'] == id
+              ? 'completed'
+              : 'not_started',
+          'plan': !cancelInHost && saved?['requestId'] == id ? saved : null,
         }),
         200,
       );
     }
     state['choiceForms'] = {'focus': form()};
-    return http.Response(jsonEncode(state), 200);
+    return http.Response(
+      jsonEncode(state),
+      200,
+      headers: {'content-type': 'application/json; charset=utf-8'},
+    );
   });
 }
 
@@ -155,7 +186,81 @@ Future<void> click(WidgetTester t, String key) async {
   await t.pumpAndSettle();
 }
 
+Future<void> openFocusFromHome(WidgetTester t, FocusBackend b) async {
+  final controller = CreatureHomeController();
+  await t.pumpWidget(
+    MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(disableAnimations: true),
+        child: child!,
+      ),
+      home: CreatureHome(client: b.client, controller: controller),
+    ),
+  );
+  await t.pumpAndSettle();
+  expect(
+    await controller.present(CreatureIntent.focus),
+    CreaturePresentationResult.shown,
+  );
+  await t.pumpAndSettle();
+}
+
 void main() {
+  for (final cancelled in [false, true]) {
+    testWidgets('Home focus keeps exact ${cancelled ? 'cancelled' : 'saved'} '
+        'result when scene refresh fails', (t) async {
+      final b = FocusBackend()
+        ..loseCreate = cancelled
+        ..loseSavedReply = !cancelled
+        ..cancelInHost = cancelled
+        ..failSceneAfterQuery = true;
+      await openFocusFromHome(t, b);
+      await click(t, 'focus-grant');
+      await click(t, 'focus-create');
+      final id = b.submittedId!;
+      expect(find.text('待核对请求：$id'), findsOneWidget);
+      final start = b.calls.length;
+      await click(t, 'focus-refresh');
+      expect(b.calls.skip(start), ['focus-status', 'state']);
+      expect(
+        find.textContaining(cancelled ? '$id 已被取消' : '回执：saved-one'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('场景刷新失败'), findsOneWidget);
+      expect(find.textContaining('请求核对结果未知'), findsNothing);
+      expect(find.byKey(const Key('focus-create')), findsNothing);
+      expect(find.byKey(const Key('focus-grant')), findsNothing);
+      expect(find.byKey(const Key('focus-abandon')), findsNothing);
+      b.failSceneAfterQuery = false;
+      final retry = b.calls.length;
+      await click(t, 'focus-refresh');
+      expect(b.calls.skip(retry), ['state']);
+      expect(b.calls.where((c) => c == 'form-focus'), hasLength(1));
+      if (!cancelled) {
+        expect(find.textContaining('计划保存回执'), findsOneWidget);
+      }
+    });
+  }
+
+  testWidgets('Home focus rejects the wrong status ID and preserves recovery', (
+    t,
+  ) async {
+    final b = FocusBackend()
+      ..loseSavedReply = true
+      ..wrongQueryId = true;
+    await openFocusFromHome(t, b);
+    await click(t, 'focus-grant');
+    await click(t, 'focus-create');
+    final id = b.submittedId!;
+    final start = b.calls.length;
+    await click(t, 'focus-refresh');
+    expect(b.calls.skip(start), ['focus-status']);
+    expect(find.text('待核对请求：$id'), findsOneWidget);
+    expect(find.textContaining('回执：saved-one'), findsNothing);
+    expect(find.textContaining('请求核对结果未知'), findsOneWidget);
+    expect(b.calls.where((c) => c == 'form-focus'), hasLength(1));
+  });
+
   testWidgets(
     'primary creature opens focus on demand without a permanent form',
     (t) async {

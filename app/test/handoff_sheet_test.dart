@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:summon_app/handoff_sheet.dart';
 import 'package:summon_app/creature_workbench.dart';
+import 'package:summon_app/creature_home.dart';
 
 final hid = 'handoff-${'a' * 48}';
 final hash = 'sha256:${'b' * 64}';
@@ -122,15 +123,33 @@ http.Response response(dynamic v) => http.Response(
 
 class Lab {
   String? status;
-  bool failConfirm = false;
+  bool failConfirm = false, failList = false, failState = false;
+  Completer<http.Response>? pendingList, pendingState;
   Map<String, dynamic> current = scene();
   final calls = <String>[];
   Completer<http.Response>? pending;
   late final client = MockClient((r) async {
     final a = r.url.path.split('/').last;
     calls.add(a);
-    if (a == 'state') return response(current);
-    if (a == 'handoff-list') return response(history(status));
+    if (a == 'usage') {
+      return response({
+        'schema': 'real-usage-history.v1',
+        'items': [],
+        'learningSaturated': false,
+        'minUses': 2,
+        'sourceTrust': 'host-actions-and-client-presentation-reports',
+      });
+    }
+    if (a == 'state') {
+      if (pendingState != null) return pendingState!.future;
+      if (failState) throw StateError('state unavailable');
+      return response(current);
+    }
+    if (a == 'handoff-list') {
+      if (failList) throw StateError('list unavailable');
+      if (pendingList != null) return pendingList!.future;
+      return response(history(status));
+    }
     if (a == 'handoff-prepare') {
       status ??= 'prepared';
       return response(plan(status!));
@@ -168,7 +187,86 @@ Future<void> open(WidgetTester t, Lab l) async {
   await pump(t);
 }
 
+Future<void> openFromHome(WidgetTester t, Lab l) async {
+  final host = CreatureHomeController();
+  await t.pumpWidget(
+    MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(disableAnimations: true),
+        child: child!,
+      ),
+      home: CreatureHome(client: l.client, controller: host),
+    ),
+  );
+  await pump(t);
+  expect(
+    await host.present(CreatureIntent.handoff),
+    CreaturePresentationResult.shown,
+  );
+  await t.pumpAndSettle();
+  expect(find.byType(HandoffSheet), findsOneWidget);
+}
+
+Future<void> coverAndReturn(WidgetTester t) async {
+  final navigator = t.state<NavigatorState>(find.byType(Navigator));
+  navigator.push(
+    MaterialPageRoute<void>(
+      builder: (_) => const Scaffold(body: Text('covering-page')),
+    ),
+  );
+  await t.pump(const Duration(milliseconds: 400));
+  await t.pump(const Duration(milliseconds: 400));
+  expect(find.text('covering-page'), findsOneWidget);
+  navigator.pop();
+  await t.pump(const Duration(milliseconds: 400));
+  await t.pump(const Duration(milliseconds: 400));
+  expect(find.byType(HandoffSheet), findsOneWidget);
+}
+
 void main() {
+  testWidgets(
+    'Home handoff covered then resumed never sends old preflight confirmation',
+    (t) async {
+      final l = Lab();
+      await openFromHome(t, l);
+      await click(t, 'handoff-prepare');
+      l.pendingState = Completer<http.Response>();
+      await click(t, 'handoff-confirm');
+      expect(l.calls.where((a) => a == 'handoff-confirm'), isEmpty);
+      await coverAndReturn(t);
+      l.pendingState!.complete(response(l.current));
+      l.pendingState = null;
+      await pump(t);
+      expect(l.calls.where((a) => a == 'handoff-confirm'), isEmpty);
+      expect(find.text('上次已知状态：prepared'), findsOneWidget);
+      await click(t, 'handoff-query');
+      expect(find.text('状态：prepared'), findsOneWidget);
+      expect(l.calls.where((a) => a == 'handoff-confirm'), isEmpty);
+      await click(t, 'handoff-confirm');
+      expect(find.byKey(const Key('handoff-delivered')), findsOneWidget);
+      expect(l.calls.where((a) => a == 'handoff-confirm'), hasLength(1));
+    },
+  );
+  testWidgets(
+    'Home handoff covered then resumed ignores old dispatched receipt until exact query',
+    (t) async {
+      final l = Lab()..pending = Completer<http.Response>();
+      await openFromHome(t, l);
+      await click(t, 'handoff-prepare');
+      await click(t, 'handoff-confirm');
+      expect(l.calls.where((a) => a == 'handoff-confirm'), hasLength(1));
+      await coverAndReturn(t);
+      l.pending!.complete(response(plan('delivered')));
+      await pump(t);
+      expect(find.byKey(const Key('handoff-delivered')), findsNothing);
+      expect(find.textContaining('交接待核对'), findsOneWidget);
+      final start = l.calls.length;
+      await click(t, 'handoff-query');
+      expect(l.calls.skip(start), ['handoff-status', 'state']);
+      expect(find.byKey(const Key('handoff-delivered')), findsOneWidget);
+      expect(l.calls.where((a) => a == 'handoff-confirm'), hasLength(1));
+    },
+  );
   test(
     'strict DTOs reject hidden body, forged receipt and invalid binding/budget',
     () {
@@ -214,12 +312,11 @@ void main() {
       await open(t, l);
       await click(t, 'handoff-prepare');
       await click(t, 'handoff-confirm');
-      expect(
-        t
-            .widget<OutlinedButton>(find.byKey(const Key('handoff-prepare')))
-            .onPressed,
-        isNull,
-      );
+      expect(find.byKey(const Key('handoff-prepare')), findsNothing);
+      l.failList = true;
+      await click(t, 'handoff-refresh');
+      expect(find.textContaining('响应未确认'), findsOneWidget);
+      expect(find.byKey(const Key('handoff-prepare')), findsNothing);
       await click(t, 'handoff-query');
       expect(find.byKey(const Key('handoff-delivered')), findsOneWidget);
       expect(l.calls.where((a) => a == 'handoff-confirm').length, 1);
@@ -371,6 +468,89 @@ void main() {
       await pump(t);
       expect(find.text('主生物协调工作伙伴'), findsOneWidget);
       expect(l.calls.where((a) => a == 'handoff-prepare'), isEmpty);
+    },
+  );
+  testWidgets(
+    'failed list read marks freshness without inventing delivery uncertainty',
+    (t) async {
+      final l = Lab();
+      await open(t, l);
+      await click(t, 'handoff-prepare');
+      await click(t, 'handoff-confirm');
+      l.failList = true;
+      final start = l.calls.length;
+      await click(t, 'handoff-refresh');
+      expect(l.calls.skip(start), ['handoff-list']);
+      expect(find.byKey(const Key('handoff-delivered')), findsOneWidget);
+      expect(find.text('上次已知状态：delivered'), findsOneWidget);
+      expect(find.textContaining('读取失败'), findsOneWidget);
+      expect(find.textContaining('响应未确认'), findsNothing);
+      expect(find.byKey(const Key('handoff-prepare')), findsNothing);
+      l.failList = false;
+      await click(t, 'handoff-query');
+      expect(find.text('状态：delivered'), findsOneWidget);
+      expect(l.calls.where((a) => a == 'handoff-confirm'), hasLength(1));
+    },
+  );
+  testWidgets(
+    'exact delivery status recovers lost confirmation even if scene read fails',
+    (t) async {
+      final l = Lab()..failConfirm = true;
+      await open(t, l);
+      await click(t, 'handoff-prepare');
+      await click(t, 'handoff-confirm');
+      expect(find.textContaining('响应未确认'), findsOneWidget);
+      l.failState = true;
+      final start = l.calls.length;
+      await click(t, 'handoff-query');
+      expect(l.calls.skip(start), ['handoff-status', 'state']);
+      expect(find.byKey(const Key('handoff-delivered')), findsOneWidget);
+      expect(find.text('状态：delivered'), findsOneWidget);
+      expect(find.textContaining('读取失败'), findsOneWidget);
+      expect(find.byKey(const Key('handoff-prepare')), findsNothing);
+      expect(l.calls.where((a) => a == 'handoff-confirm'), hasLength(1));
+    },
+  );
+  testWidgets('exact cancellation survives ancillary scene read failure', (
+    t,
+  ) async {
+    final l = Lab();
+    await open(t, l);
+    await click(t, 'handoff-prepare');
+    l.failState = true;
+    final start = l.calls.length;
+    await click(t, 'handoff-cancel');
+    expect(l.calls.skip(start), ['handoff-cancel', 'state']);
+    expect(find.text('状态：cancelled'), findsOneWidget);
+    expect(find.textContaining('读取失败'), findsOneWidget);
+    expect(find.byKey(const Key('handoff-confirm')), findsNothing);
+    expect(find.byKey(const Key('handoff-cancel')), findsNothing);
+  });
+  testWidgets(
+    'covered list response does not fetch scene or pretend a mutation ran',
+    (t) async {
+      final l = Lab()..status = 'delivered';
+      await open(t, l);
+      await click(t, 'handoff-history-$hid');
+      l.pendingList = Completer<http.Response>();
+      final start = l.calls.length;
+      await click(t, 'handoff-refresh');
+      final navigator = t.state<NavigatorState>(find.byType(Navigator));
+      navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text('newer-page')),
+        ),
+      );
+      await t.pumpAndSettle();
+      l.pendingList!.complete(response(history('delivered')));
+      await pump(t);
+      expect(find.text('newer-page'), findsOneWidget);
+      navigator.pop();
+      await t.pumpAndSettle();
+      expect(l.calls.skip(start), ['handoff-list']);
+      expect(find.text('上次已知状态：delivered'), findsOneWidget);
+      expect(find.textContaining('读取未完成'), findsOneWidget);
+      expect(find.byKey(const Key('handoff-delivered')), findsOneWidget);
     },
   );
   testWidgets(
