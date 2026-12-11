@@ -226,3 +226,18 @@ test('cancel tombstones share quota without evicting old identities or affecting
     assert.equal(f.market.cancelRequest(f.bob, { requestId: 'overflow' }).status, 'cancelled');
   } finally { f.close(); }
 });
+
+test('exact completed receipt lookup is persistent and cannot cross owner identity', async () => {
+  const f = fixture();
+  try {
+    const input = request(f.enable(), 'exact-lookup');
+    const other = request(f.enable(f.bob), input.requestId);
+    const { receipt } = await f.market.route(f.alice, input);
+    const { receipt: theirReceipt } = await f.market.route(f.bob, other);
+    f.reopen();
+    assert.deepEqual(f.market.exactReceipt(f.alice, input), { requestId: input.requestId, status: 'completed', receipt });
+    assert.deepEqual(f.market.exactReceipt(f.bob, input), { requestId: input.requestId, status: 'unverified', receipt: null });
+    assert.deepEqual(f.market.exactReceipt(f.bob, other), { requestId: input.requestId, status: 'completed', receipt: theirReceipt });
+    assert.deepEqual(f.market.exactReceipt(f.alice, { ...input, to: 'B' }), { requestId: input.requestId, status: 'unverified', receipt: null });
+  } finally { f.close(); }
+});

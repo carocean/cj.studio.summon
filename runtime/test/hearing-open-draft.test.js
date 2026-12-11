@@ -23,9 +23,9 @@ test('recognized synthetic withdrawal cannot displace an edited draft even if th
  assert.equal(createHash('sha256').update(newRequest).digest('hex'),'9e2a05437228461677e2f6a6ccf456dddf793aefbd8d335bc862d085438e78e8');
  const dir=mkdtempSync(join(tmpdir(),'hearing-draft-actual-'));
  const scene=new SceneLab(join(dir,'core.sqlite'),join(dir,'sink.sqlite'));
- let pick=replacement,calls=0,recognized;
- const local=localSenses(scene,dir,{interactionPlanner:{modelId:'controlled-form',generate:async ({text})=>{
-  recognized=text;calls++;return {proposal:pick,modelId:'controlled-form'};
+ let pick=replacement,calls=0;
+ const local=localSenses(scene,dir,{interactionPlanner:{modelId:'controlled-form',generate:async ()=>{
+  calls++;return {proposal:pick,modelId:'controlled-form'};
  }}});
  const server=createSceneServer(scene,{bridge:local.bridge});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -46,14 +46,20 @@ test('recognized synthetic withdrawal cannot displace an edited draft even if th
   assert.equal(observation.event.metadata.realProcessing,true);
   return post('interaction-generate',{eventId:observation.event.eventId,context:observation.event.frame});
  };
- const blocked=await send();
- assert.match(recognized.replace(/\s/g,''),/不用了/);
+ const withdrawal=await send();
+ assert.equal(withdrawal.status,200);
+ const suppressed=await withdrawal.json();
+ assert.equal(suppressed.kind,'none');
+ assert.equal(suppressed.plannerInvoked,false);
+ assert.equal(calls,0);
+ assert.deepEqual(scene.readInteraction({sessionId:'prior'}),exact);
+ const blocked=await send(newRequest);
  assert.equal(blocked.status,409);
  assert.deepEqual(await blocked.json(),{error:'interaction_preserve_open_draft'});
  assert.equal(scene.currentInteraction().sessionId,'prior');
  assert.deepEqual(scene.readInteraction({sessionId:'prior'}),exact);
  pick=none;
- const noChange=await send();
+ const noChange=await send(newRequest);
  assert.equal(noChange.status,200);
  assert.equal((await noChange.json()).kind,'none');
  assert.deepEqual(scene.readInteraction({sessionId:'prior'}),exact);
