@@ -1,4 +1,4 @@
-# Stand-in idle rendering (Unreleased)
+# Stand-in idle rendering (v0.4.0)
 
 Idle ticks invalidate the existing custom painter directly, instead of
 constructing a new paint widget and painter on each tick. The painter reads one
@@ -19,3 +19,15 @@ The tests quantify recurring configuration allocations and verify fixed
 visual samples. They do not measure first-raster latency, physical-device
 frame timing, GPU time, or energy consumption. Two cycle-end samples must
 return to the start image; the timed samples must not all be identical.
+
+### Caption update isolation
+
+The Home avatar listens only for changes to the observed playback boolean.
+Recognition text and caption/status updates are rendered separately; they
+do not reconstruct the avatar configuration when mouth state is unchanged.
+The controlled eight-turn widget probe covers 56 independently pumped events
+(recognition, transcript, preparation, playback, repeated playback, completion,
+and clearing). The baseline replaced 56 avatar configurations; the candidate
+replaced 16, corresponding to the eight playback starts and finishes. This
+measures avatar configuration replacements, not frame rate,
+CPU, memory, or battery on a device.

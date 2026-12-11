@@ -1,4 +1,4 @@
-# Bounded camera capture (Unreleased)
+# Bounded camera capture (v0.4.0)
 
 The explicit camera route checks the captured file's length before reading its
 payload. A file larger than 4 MiB is rejected without loading its contents into
@@ -21,3 +21,13 @@ reading, bounded ranges on acceptance, exact bytes at 4 MiB and rejection when
 the stream shrinks or metadata reports growth. They do not measure native
 camera memory, verify device captures, or change the downstream image format
 checks.
+
+### Opening failure
+
+Camera discovery and platform initialization are each allowed up to 15 seconds.
+If either fails or times out, the explicit route stops presenting a pending
+permission request and offers Return without a capture. Late discovery cannot
+create a camera; a session whose initialization timed out receives one disposal request.
+No permission is granted automatically, and no auto-retry or upload is started.
+A future attempt requires the user to open camera capture again. The deadline
+only bounds the app's wait; the platform may finish its own work later.
