@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:summon_app/creature_market.dart';
+import 'package:summon_app/creature_home.dart';
 
 Map<String, dynamic> receipt() => {
   'receiptId': 'r1',
@@ -77,6 +78,155 @@ Map<String, dynamic> state() {
 }
 
 void main() {
+  testWidgets(
+    'Home market waits for exact historical receipt and never opens it as a new map',
+    (t) async {
+      final host = CreatureHomeController();
+      final s = state()..['route'] = null;
+      s['registryRevision'] = 1;
+      s['context'] = {'creatureId': 'maps-one', 'sceneRevision': 1};
+      s['creatures'][0].addAll({
+        'name': 'Map fixture',
+        'personality': 'Precise',
+      });
+      s['market']['subscriptions'] = [
+        {
+          'productId': marketProduct,
+          'instanceId': 'maps-one',
+          'status': 'active',
+          'routeGranted': true,
+          'revision': 2,
+          'generation': 0,
+        },
+      ];
+      final calls = <String>[];
+      String? requestId;
+      Map<String, dynamic>? lookup;
+      final client = MockClient((req) async {
+        final action = req.url.path.split('/').last;
+        calls.add(action);
+        if (action == 'usage') {
+          return http.Response(
+            jsonEncode({
+              'schema': 'real-usage-history.v1',
+              'items': [],
+              'learningSaturated': false,
+              'minUses': 2,
+              'sourceTrust': 'host-actions-and-client-presentation-reports',
+            }),
+            200,
+          );
+        }
+        if (action == 'form-route') {
+          final b = jsonDecode(req.body);
+          requestId = b['requestId'];
+          expect(b['binding']['instanceId'], 'maps-one');
+          expect(b['values'], {'from': 'A', 'to': 'C'});
+          throw StateError('response lost');
+        }
+        if (action == 'market-receipt-status') {
+          expect(jsonDecode(req.body), {
+            'requestId': requestId,
+            'productId': marketProduct,
+            'instanceId': 'maps-one',
+            'from': 'A',
+            'to': 'C',
+          });
+          return http.Response(jsonEncode(lookup), 200);
+        }
+        attachChoiceFixtures(s);
+        return http.Response(jsonEncode(s), 200);
+      });
+      await t.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(disableAnimations: true),
+            child: child!,
+          ),
+          home: CreatureHome(controller: host, client: client),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(
+        await host.present(CreatureIntent.market),
+        CreaturePresentationResult.shown,
+      );
+      await t.pumpAndSettle();
+      final route = find.byKey(const Key('market-route'));
+      Future<void> tap(Finder f) async {
+        await t.ensureVisible(f);
+        await t.tap(f);
+        await t.pumpAndSettle();
+      }
+
+      await tap(route);
+      expect(requestId, isNotNull);
+      s['market']['requests'] = [
+        {'requestId': requestId, 'status': 'completed'},
+      ];
+      Map<String, dynamic> exact() => receipt()
+        ..['requestId'] = requestId
+        ..['receiptId'] = 'exact-r2';
+      for (final receipts in <List<Map<String, dynamic>>>[
+        [receipt()],
+        [exact()..['instanceId'] = 'different-map'],
+        [
+          exact()
+            ..['input'] = {'from': 'C', 'to': 'A'}
+            ..['result'] = {
+              'path': ['C', 'B', 'A'],
+              'hops': 2,
+            },
+        ],
+        [
+          exact()
+            ..['result'] = {
+              'path': ['A', 'C'],
+              'hops': 1,
+            },
+        ],
+        [exact(), exact()],
+      ]) {
+        s['market']['receipts'] = receipts;
+        final start = calls.length;
+        await tap(find.text('刷新并核对回执'));
+        expect(calls.skip(start), ['state']);
+        expect(find.textContaining('未取得匹配回执'), findsOneWidget);
+        expect(t.widget<FilledButton>(route).onPressed, isNull);
+        expect(find.byKey(const Key('synthetic-route-path')), findsNothing);
+      }
+      s['market']['receipts'] = [receipt()];
+      final checkExact = find.byKey(const Key('market-exact-receipt'));
+      lookup = {
+        'requestId': 'foreign-request',
+        'status': 'completed',
+        'receipt': exact(),
+      };
+      await tap(checkExact);
+      expect(find.textContaining('未取得匹配回执'), findsOneWidget);
+      expect(t.widget<FilledButton>(route).onPressed, isNull);
+      lookup = {
+        'requestId': requestId,
+        'status': 'completed',
+        'receipt': exact()..['instanceId'] = 'foreign-map',
+      };
+      await tap(checkExact);
+      expect(t.widget<FilledButton>(route).onPressed, isNull);
+      lookup = {
+        'requestId': requestId,
+        'status': 'completed',
+        'receipt': exact(),
+      };
+      final start = calls.length;
+      await tap(checkExact);
+      expect(calls.skip(start), ['market-receipt-status']);
+      expect(find.textContaining('取得匹配回执 exact-r2'), findsOneWidget);
+      expect(t.widget<FilledButton>(route).onPressed, isNotNull);
+      expect(find.byKey(const Key('synthetic-route-path')), findsNothing);
+      expect(calls.where((a) => a == 'form-route'), hasLength(1));
+    },
+  );
+
   testWidgets('replayed receipt explicitly says no new service invocation', (
     t,
   ) async {

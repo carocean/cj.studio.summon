@@ -141,7 +141,25 @@ class PlatformSenseCapture implements SenseCapture {
       }
       _stoppingGeneration = generation;
       try {
-        await recorder.stop();
+        try {
+          await recorder.stop();
+        } catch (_) {
+          // A failed native stop may have left the recorder active. Reject
+          // any tail samples before trying to cancel the same serialized round.
+          _failed = true;
+          _pcm.clear();
+          try {
+            await recorder.cancel();
+          } catch (_) {
+            // Keep the original stop error; no media can leave this round.
+          }
+          try {
+            await _detach();
+          } catch (_) {
+            // Detaching must not replace the original native stop error.
+          }
+          rethrow;
+        }
         _checkOwner(generation);
         if (_failed || _pcm.isEmpty || _pcm.length.isOdd) {
           throw StateError('audio_capture_failed_or_limit');
@@ -249,13 +267,28 @@ class CameraCapturePage extends StatefulWidget {
   State<CameraCapturePage> createState() => _CameraCapturePageState();
 }
 
+class _PhotoMetadataTimeout implements Exception {
+  const _PhotoMetadataTimeout();
+}
+
+class _PhotoStreamTimeout implements Exception {
+  const _PhotoStreamTimeout();
+}
+
 class _CameraCapturePageState extends State<CameraCapturePage>
     with WidgetsBindingObserver {
   CameraSession? _session;
+  ModalRoute<dynamic>? _route;
   final Set<CameraSession> _released = {};
   String? _error;
   bool _taking = false, _abandoned = false, _ready = false;
-  bool get _active => mounted && !_abandoned;
+  bool _initializationFailed = false;
+  String? _timeoutNotice;
+  static const _setupTimeout = Duration(seconds: 15);
+  static const _captureTimeout = Duration(seconds: 15);
+  static const _metadataTimeout = Duration(seconds: 15);
+  static const _streamTimeout = Duration(seconds: 15);
+  bool get _active => mounted && !_abandoned && (_route?.isCurrent ?? true);
   @override
   void initState() {
     super.initState();
@@ -270,21 +303,34 @@ class _CameraCapturePageState extends State<CameraCapturePage>
     unawaited(session.dispose().catchError((_) {}));
   }
 
-  void _abandon() {
-    if (_abandoned) return;
+  void _retire() {
     _abandoned = true;
     _ready = false;
     _release(_session);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+    // Another surface now owns the screen. Do not pop it or reopen this
+    // capture when the camera route becomes current again.
+    if (_route?.isCurrent == false) _retire();
+  }
+
+  void _abandon() {
+    if (_abandoned) return;
+    _retire();
     if (mounted) {
       setState(() {});
-      Navigator.of(context).maybePop();
+      if (_route?.isCurrent ?? true) Navigator.of(context).maybePop();
     }
   }
 
   Future<void> _initialize() async {
     CameraSession? session;
     try {
-      final cameras = await widget.loadCameras();
+      final cameras = await widget.loadCameras().timeout(_setupTimeout);
       if (!_active) return; // Never create a camera from late enumeration.
       if (cameras.isEmpty) throw StateError('no_camera');
       final camera =
@@ -294,7 +340,7 @@ class _CameraCapturePageState extends State<CameraCapturePage>
           cameras.first;
       session = widget.createSession(camera);
       _session = session; // Own it before the first initialization await.
-      await session.initialize().timeout(const Duration(seconds: 15));
+      await session.initialize().timeout(_setupTimeout);
       if (!_active) {
         _release(session);
         return;
@@ -305,7 +351,7 @@ class _CameraCapturePageState extends State<CameraCapturePage>
       if (_active) {
         setState(() {
           _ready = false;
-          _error = '无法启用相机。请检查权限、设备及 HTTPS/localhost 环境。';
+          _initializationFailed = true;
         });
       }
     }
@@ -313,34 +359,101 @@ class _CameraCapturePageState extends State<CameraCapturePage>
 
   static const _maxPhotoBytes = 4 * 1024 * 1024;
 
+  Future<int> _boundedPhotoLength(XFile file) => file.length().timeout(
+    _metadataTimeout,
+    onTimeout: () => throw const _PhotoMetadataTimeout(),
+  );
+
+  Future<int> _collectPhoto(XFile file, Uint8List buffer) async {
+    final chunks = StreamIterator(file.openRead(0, buffer.length));
+    Future<int> collect() async {
+      var offset = 0;
+      while (await chunks.moveNext()) {
+        if (!_active) return offset;
+        final chunk = chunks.current;
+        if (chunk.length > buffer.length - offset) {
+          throw StateError('size_changed');
+        }
+        buffer.setRange(offset, offset + chunk.length, chunk);
+        offset += chunk.length;
+      }
+      return offset;
+    }
+
+    try {
+      // One deadline for the whole read, including completion of the stream.
+      return await collect().timeout(
+        _streamTimeout,
+        onTimeout: () => throw const _PhotoStreamTimeout(),
+      );
+    } finally {
+      // Some platform streams cannot finish cancellation immediately. Do not
+      // make the UI or the file cleanup wait for the underlying producer.
+      unawaited(chunks.cancel().catchError((_) {}));
+    }
+  }
+
+  void _showTimeout(CameraSession session, String notice) {
+    if (!_active) return;
+    _release(session);
+    setState(() {
+      _error = null;
+      _ready = false;
+      _taking = false;
+      _timeoutNotice = notice;
+    });
+  }
+
   Future<void> _take() async {
     final session = _session;
     if (!_active || !_ready || _taking || session == null) return;
     setState(() => _taking = true);
     try {
-      final file = await session.takePicture();
+      // A Dart deadline does not cancel the platform operation. Keep a
+      // handler on that operation so a late temporary file is still removed.
+      var timedOut = false;
+      final file = await session
+          .takePicture()
+          .then<XFile?>((file) async {
+            if (!timedOut) return file;
+            await removeCaptureTemporaryFile(file.path);
+            return null;
+          })
+          .timeout(
+            _captureTimeout,
+            onTimeout: () {
+              timedOut = true;
+              return null;
+            },
+          );
+      if (file == null) {
+        _showTimeout(session, '拍摄等待超时。请返回后重新打开相机。');
+        return;
+      }
       late Uint8List bytes;
       try {
         if (!_active) return;
-        final size = await file.length();
+        final size = await _boundedPhotoLength(file);
         if (!_active) return;
         if (size > _maxPhotoBytes) throw StateError('image_too_large');
         if (size <= 0) throw StateError('empty_image');
         // Bound the read itself, not just the accepted result. On web the
         // range is sliced before it is materialized into an array buffer.
         final buffer = Uint8List(size);
-        var offset = 0;
-        await for (final chunk in file.openRead(0, size)) {
-          if (!_active) return;
-          if (chunk.length > size - offset) throw StateError('size_changed');
-          buffer.setRange(offset, offset + chunk.length, chunk);
-          offset += chunk.length;
-        }
+        final offset = await _collectPhoto(file, buffer);
         if (!_active) return;
-        if (offset != size || await file.length() != size) {
+        if (offset != size || await _boundedPhotoLength(file) != size) {
           throw StateError('size_changed');
         }
         bytes = buffer;
+      } on _PhotoMetadataTimeout {
+        // The platform probe may settle later. Leave the preview closed and
+        // let cleanup run without keeping the camera page stuck.
+        _showTimeout(session, '读取照片超时。请返回后重新打开相机。');
+        return;
+      } on _PhotoStreamTimeout {
+        _showTimeout(session, '读取照片超时。请返回后重新打开相机。');
+        return;
       } finally {
         await removeCaptureTemporaryFile(file.path);
       }
@@ -348,10 +461,8 @@ class _CameraCapturePageState extends State<CameraCapturePage>
       final jpeg = bytes.length > 3 && bytes[0] == 255 && bytes[1] == 216;
       final png = bytes.length > 8 && bytes[0] == 137 && bytes[1] == 80;
       if (!jpeg && !png) throw StateError('unsupported_image_format');
-      if (!mounted || _abandoned) return;
-      _abandoned = true;
-      _ready = false;
-      _release(session);
+      if (!mounted || _abandoned || _route?.isCurrent == false) return;
+      _retire();
       Navigator.pop(
         context,
         CapturedSense(bytes, jpeg ? 'image/jpeg' : 'image/png'),
@@ -380,20 +491,15 @@ class _CameraCapturePageState extends State<CameraCapturePage>
 
   @override
   void dispose() {
-    _abandoned = true;
+    _retire();
     WidgetsBinding.instance.removeObserver(this);
-    _release(_session);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => PopScope<CapturedSense?>(
     onPopInvokedWithResult: (didPop, result) {
-      if (didPop) {
-        _abandoned = true;
-        _ready = false;
-        _release(_session);
-      }
+      if (didPop) _retire();
     },
     child: Scaffold(
       appBar: AppBar(title: const Text('视觉采集 · 仅本次拍摄')),
@@ -402,16 +508,46 @@ class _CameraCapturePageState extends State<CameraCapturePage>
           children: [
             if (_error != null) Text(_error!),
             Expanded(
-              child: !_ready || _abandoned
-                  ? Center(child: Text(_abandoned ? '相机已关闭' : '正在请求相机权限…'))
+              child: _abandoned
+                  ? const Center(child: Text('相机已关闭'))
+                  : _timeoutNotice != null
+                  ? Center(
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          _timeoutNotice!,
+                          key: const Key('camera-unavailable'),
+                        ),
+                      ),
+                    )
+                  : _initializationFailed
+                  ? Center(
+                      child: Semantics(
+                        liveRegion: true,
+                        child: const Text(
+                          '无法启用相机。请检查权限、设备及 HTTPS/localhost 环境。',
+                          key: Key('camera-unavailable'),
+                        ),
+                      ),
+                    )
+                  : !_ready
+                  ? const Center(child: Text('正在请求相机权限…'))
                   : _session!.preview(),
             ),
             const Text('拍摄后仍需明确发送。退出即请求关闭相机，不持续监视。'),
-            FilledButton(
-              key: const Key('camera-take'),
-              onPressed: !_ready || _abandoned || _taking ? null : _take,
-              child: const Text('拍摄并预览'),
-            ),
+            if ((_initializationFailed || _timeoutNotice != null) &&
+                !_abandoned)
+              TextButton(
+                key: const Key('camera-return'),
+                onPressed: _abandon,
+                child: const Text('返回'),
+              )
+            else
+              FilledButton(
+                key: const Key('camera-take'),
+                onPressed: !_ready || _abandoned || _taking ? null : _take,
+                child: const Text('拍摄并预览'),
+              ),
           ],
         ),
       ),

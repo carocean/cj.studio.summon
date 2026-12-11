@@ -189,10 +189,14 @@ bool _program(dynamic raw) {
     for (final k in ['schema', 'revision', 'parentDigest', 'declaration'])
       k: raw[k],
   };
+  return raw['programDigest'] == _programDigest(core);
+}
+
+String _programDigest(Map<String, dynamic> core) {
   final bytes = utf8.encode(
     'cj.summon.c1\u0000interaction-program\u0000${interactionCanonical(core)}',
   );
-  return raw['programDigest'] == 'sha256:${sha256.convert(bytes)}';
+  return 'sha256:${sha256.convert(bytes)}';
 }
 
 Map<String, dynamic>? validatedInteractionProgram(dynamic raw) {
@@ -325,6 +329,121 @@ Map<String, dynamic>? validatedInteractionSession(
       return null;
     }
     return jsonDecode(jsonEncode(raw)) as Map<String, dynamic>;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Label-only proposal validated against one current draft. This is never a
+/// grant; code that receives the user's choice must recheck it at the host.
+class InteractionNarrowReview {
+  InteractionNarrowReview._(
+    this.sessionId,
+    this.revision,
+    this.currentDigest,
+    this.projectedDigest,
+    this.retained,
+    this.removed,
+  );
+  final String sessionId, currentDigest, projectedDigest;
+  final int revision;
+  final List<({String id, String label})> retained, removed;
+  String get key => '$sessionId/$revision/$projectedDigest';
+}
+
+/// Recompute the exact projection rather than trusting host-supplied labels or
+/// a digest-shaped string. Never infer field identifiers from text.
+InteractionNarrowReview? validatedNarrowReview(
+  Object? raw,
+  Map<String, dynamic> current,
+) {
+  try {
+    if (!_closed(raw, {
+      'schema',
+      'sessionId',
+      'expectedRevision',
+      'currentProgramDigest',
+      'projectedProgramDigest',
+      'retain',
+      'remove',
+      'authorityGranted',
+    })) {
+      return null;
+    }
+    final review = raw as Map;
+    final program = current['program'];
+    if (review['schema'] != 'interaction-narrow-preview.v1' ||
+        review['authorityGranted'] != false ||
+        !interactionId(review['sessionId']) ||
+        review['sessionId'] != current['sessionId'] ||
+        !_integer(review['expectedRevision'], 1) ||
+        review['expectedRevision'] != current['revision'] ||
+        !_program(program) ||
+        review['currentProgramDigest'] != program['programDigest'] ||
+        !_hash(review['projectedProgramDigest'])) {
+      return null;
+    }
+    final currentDraft = current['draft'];
+    if (current['status'] != 'open' ||
+        currentDraft is! Map ||
+        currentDraft['programDigest'] != program['programDigest'] ||
+        !_values(program, currentDraft['values'], false)) {
+      return null;
+    }
+    final declaration = program['declaration'] as Map;
+    final fields = declaration['fields'] as List;
+    final retain = review['retain'], remove = review['remove'];
+    if (retain is! List ||
+        remove is! List ||
+        retain.isEmpty ||
+        remove.isEmpty ||
+        retain.length + remove.length != fields.length) {
+      return null;
+    }
+    final retainedIds = <String>{};
+    for (final f in retain) {
+      if (!_closed(f, {'id', 'label'}) ||
+          f['id'] is! String ||
+          !retainedIds.add(f['id'] as String)) {
+        return null;
+      }
+    }
+    final keptFields = fields
+        .where((f) => retainedIds.contains(f['id']))
+        .toList();
+    final lostFields = fields
+        .where((f) => !retainedIds.contains(f['id']))
+        .toList();
+    List<Map<String, dynamic>> labels(List fields) => [
+      for (final f in fields) {'id': f['id'], 'label': f['label']},
+    ];
+    if (interactionCanonical(retain) !=
+            interactionCanonical(labels(keptFields)) ||
+        interactionCanonical(remove) !=
+            interactionCanonical(labels(lostFields)) ||
+        lostFields.any((f) => currentDraft['values'][f['id']] != null)) {
+      return null;
+    }
+    final projection = _programDigest({
+      'schema': program['schema'],
+      'revision': (program['revision'] as int) + 1,
+      'parentDigest': program['programDigest'],
+      'declaration': {...declaration, 'fields': keptFields},
+    });
+    if (projection != review['projectedProgramDigest']) return null;
+    List<({String id, String label})> entries(List fields) =>
+        List.unmodifiable([
+          for (final f in fields)
+            (id: f['id'] as String, label: f['label'] as String),
+        ]);
+    return InteractionNarrowReview._(
+      review['sessionId'],
+      review['expectedRevision'],
+      program['programDigest'],
+      projection,
+      entries(keptFields),
+      entries(lostFields),
+    );
   } catch (_) {
     return null;
   }

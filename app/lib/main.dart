@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
 
@@ -19,8 +20,14 @@ void main() => runApp(
 );
 
 class SummonApp extends StatelessWidget {
-  const SummonApp({super.key, this.controller, this.client});
+  const SummonApp({
+    super.key,
+    this.controller,
+    this.client,
+    this.localReadingAccess,
+  });
   final CreatureHomeController? controller;
+  final ValueListenable<bool>? localReadingAccess;
   final http.Client? client;
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -29,7 +36,11 @@ class SummonApp extends StatelessWidget {
       colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff385C58)),
       useMaterial3: true,
     ),
-    home: CreatureHome(controller: controller, client: client),
+    home: CreatureHome(
+      controller: controller,
+      client: client,
+      localReadingAccess: localReadingAccess,
+    ),
     routes: {
       '/workbench': (_) => CreatureWorkbench(
         client: client,

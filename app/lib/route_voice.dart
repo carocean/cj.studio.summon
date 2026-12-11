@@ -85,9 +85,10 @@ class _RouteVoiceControlState extends State<RouteVoiceControl>
     }
   }
 
-  Future<void> _stop() async {
-    _epoch++;
+  Future<void> _stop({VoidCallback? onCurrent}) async {
+    final stopEpoch = ++_epoch;
     await _player.stop().catchError((_) {});
+    if (mounted && stopEpoch == _epoch) onCurrent?.call();
   }
 
   @override
@@ -136,13 +137,14 @@ class _RouteVoiceControlState extends State<RouteVoiceControl>
       }
     } catch (_) {
       if (mounted && epoch == _epoch) {
-        await _stop();
-        if (mounted) {
-          setState(() {
-            _message = '合成或播放未确认，不自动重试。';
-            _busy = false;
-          });
-        }
+        await _stop(
+          onCurrent: () {
+            setState(() {
+              _message = '合成或播放未确认，不自动重试。';
+              _busy = false;
+            });
+          },
+        );
       }
     } finally {
       if (mounted && epoch == _epoch) setState(() => _busy = false);
@@ -168,9 +170,8 @@ class _RouteVoiceControlState extends State<RouteVoiceControl>
           child: const Text('朗读此回执（本机合成）'),
         ),
         TextButton(
-          onPressed: () => _stop().then((_) {
-            if (mounted) setState(() => _busy = false);
-          }),
+          onPressed: () =>
+              _stop(onCurrent: () => setState(() => _busy = false)),
           child: const Text('停止回执朗读'),
         ),
         if (_message != null) Text(_message!),

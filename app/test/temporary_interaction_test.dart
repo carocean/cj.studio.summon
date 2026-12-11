@@ -171,6 +171,38 @@ Future<void> fill(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets('keyboard Next moves to the next text field without saving', (
+    t,
+  ) async {
+    final b = Backend(), d = InteractionDraftState();
+    await mount(t, b, d);
+    final subject = find.byKey(const ValueKey('interaction-subject'));
+    final body = find.byKey(const ValueKey('interaction-body'));
+    await t.enterText(subject, '会议');
+    expect(
+      t.testTextInput.setClientArgs?['inputAction'],
+      'TextInputAction.next',
+    );
+    await t.testTextInput.receiveAction(TextInputAction.next);
+    await t.pumpAndSettle();
+    final editor = find.descendant(
+      of: body,
+      matching: find.byType(EditableText),
+    );
+    expect(t.widget<EditableText>(editor).focusNode.hasFocus, true);
+    expect(
+      t.testTextInput.setClientArgs?['inputAction'],
+      'TextInputAction.newline',
+    );
+    t.testTextInput.enterText('第一行\n第二行');
+    await t.pumpAndSettle();
+    expect(d.values['subject'], '会议');
+    expect(d.values['body'], '第一行\n第二行');
+    expect(d.dirty, true);
+    expect(b.writes, isEmpty);
+    expect(b.view['saveCount'], 0);
+  });
+
   testWidgets(
     'dirty close asks before writing, then closes without sending input',
     (t) async {

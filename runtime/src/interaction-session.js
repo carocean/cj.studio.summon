@@ -15,6 +15,17 @@ function source(raw){
  return s;
 }
 const index=()=>({sessions:[],notes:[],commandCount:0});
+function validateNarrowSelection(ids){
+ if(!Array.isArray(ids)||ids.length<1||ids.length>16||ids.some(id=>typeof id!=='string')||new Set(ids).size!==ids.length)deny('invalid_interaction_field_selection');
+}
+function narrowedDraft(s,ids){
+ if(s.changeCount>=32)deny('interaction_change_capacity');
+ const keep=new Set(ids),decl=s.program.declaration,selected=decl.fields.filter(f=>keep.has(f.id));
+ if(selected.length!==keep.size||selected.length>=decl.fields.length)deny('invalid_interaction_field_selection');
+ return reviseInteractionProgram(s.program,s.draft,{...decl,fields:selected},
+  {expectedProgramDigest:s.program.programDigest,expectedDraftRevision:s.draft.revision,moves:[]});
+}
+
 
 // Trusted local host only; no HTTP, model calls, background work or device UI.
 // The host supplies declarations/source metadata and any explicitly approved
@@ -147,21 +158,33 @@ export class InteractionSession {
    return {fact:'interaction_program_revised',sessionId:r.sessionId,revision:saved.revision,programDigest:next.program.programDigest,draftRevision:next.draft.revision};
   });
  }
+ // Read-only host presentation of the very same deterministic projection.
+ // This does not issue a grant, confirmation token, receipt, or a new draft.
+ previewNarrow(handle,raw){
+  const r=this.#spec(raw,['sessionId','expectedRevision','keepFieldIds']);
+  id(r.sessionId);if(!revision(r.expectedRevision))deny('invalid_interaction_revision');
+  validateNarrowSelection(r.keepFieldIds);
+  const current=this.read(handle,{sessionId:r.sessionId});
+  if(current.revision!==r.expectedRevision)deny('interaction_revision_conflict');
+  const next=narrowedDraft(current,r.keepFieldIds),keep=new Set(r.keepFieldIds);
+  const visible=({id,label})=>({id,label});
+  return seal('interaction-narrow-preview',{schema:'interaction-narrow-preview.v1',
+   sessionId:r.sessionId,expectedRevision:r.expectedRevision,
+   currentProgramDigest:current.program.programDigest,projectedProgramDigest:next.program.programDigest,
+   retain:next.program.declaration.fields.map(visible),
+   remove:current.program.declaration.fields.filter(f=>!keep.has(f.id)).map(visible),
+   authorityGranted:false});
+ }
  // Trusted host decision; not a model proposal, an OCR/ASR instruction,
  // or a route exposed to the client. A non-null field is never discarded.
  narrow(handle,commandId,raw){
   const r=this.#spec(raw,['sessionId','expectedRevision','keepFieldIds','confirmation']);
   id(r.sessionId);if(!revision(r.expectedRevision))deny('invalid_interaction_revision');
   if(r.confirmation!=='keep-only-these-fields')deny('interaction_narrowing_confirmation_required');
-  if(!Array.isArray(r.keepFieldIds)||r.keepFieldIds.length<1||r.keepFieldIds.length>16
-     ||r.keepFieldIds.some(id=>typeof id!=='string')||new Set(r.keepFieldIds).size!==r.keepFieldIds.length)deny('invalid_interaction_field_selection');
+  validateNarrowSelection(r.keepFieldIds);
   return this.#execute(handle,commandId,'narrow',r,(tx,owner)=>{
    const record=this.#record(tx,owner,r.sessionId);this.#active(record,r.expectedRevision);const s=record.value;
-   if(s.changeCount>=32)deny('interaction_change_capacity');
-   const keep=new Set(r.keepFieldIds),decl=s.program.declaration,selected=decl.fields.filter(f=>keep.has(f.id));
-   if(selected.length!==keep.size||selected.length>=decl.fields.length)deny('invalid_interaction_field_selection');
-   const next=reviseInteractionProgram(s.program,s.draft,{...decl,fields:selected},
-    {expectedProgramDigest:s.program.programDigest,expectedDraftRevision:s.draft.revision,moves:[]});
+   const next=narrowedDraft(s,r.keepFieldIds);
    const saved=tx.put(key('session',owner,r.sessionId),'interaction-session',{...s,...next,changeCount:s.changeCount+1},record.revision);
    return {fact:'interaction_program_narrowed',sessionId:r.sessionId,revision:saved.revision,programDigest:next.program.programDigest,draftRevision:next.draft.revision};
   });

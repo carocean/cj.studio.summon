@@ -107,6 +107,7 @@ class _FocusSheetState extends State<FocusSheet> {
   Map<String, dynamic>? _state;
   bool _busy = false;
   String? _error, _notice;
+  static const _sceneReadFailure = '场景刷新失败。请重新查询后再修改计划。';
   @override
   void initState() {
     super.initState();
@@ -185,10 +186,15 @@ class _FocusSheetState extends State<FocusSheet> {
         } catch (_) {}
       }
       if (mounted) {
-        setState(
-          () => _error =
-              '结果未确认：${error is ApiFailure ? error.code : '本机连接异常'}。不会自动重提；请查询或放弃当前请求。',
-        );
+        setState(() {
+          if (action == 'state') {
+            _state = null;
+            _error = _sceneReadFailure;
+          } else {
+            _error =
+                '结果未确认：${error is ApiFailure ? error.code : '本机连接异常'}。不会自动重提；请查询或放弃当前请求。';
+          }
+        });
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -202,6 +208,7 @@ class _FocusSheetState extends State<FocusSheet> {
       _busy = true;
       _error = null;
     });
+    var statusVerified = false;
     try {
       final report = await _api.request('focus-status', {'requestId': id});
       if (!mounted || recovery.requestId != id) return;
@@ -215,6 +222,8 @@ class _FocusSheetState extends State<FocusSheet> {
         throw StateError('invalid_focus_status');
       }
       final plan = validatedFocusPlan(report['plan']);
+      final String notice;
+      final bool terminal;
       if (report['status'] == 'completed') {
         if (plan == null ||
             plan['requestId'] != id ||
@@ -223,16 +232,27 @@ class _FocusSheetState extends State<FocusSheet> {
             !_sameInput(plan['input'], recovery.values!)) {
           throw StateError('focus_receipt_mismatch');
         }
-        _notice = '请求 $id 已保存计划（当前状态：${plan['status']}）。保存事实不等于用户完成。';
-        recovery.clear();
+        notice =
+            '请求 $id 已保存计划（核对时状态：${plan['status']}）。'
+            '回执：${plan['receipt']['receiptId']}。保存事实不等于用户完成。';
+        terminal = true;
       } else if (report['status'] == 'cancelled' && report['plan'] == null) {
-        _notice = '请求 $id 已被取消；不会重新派发。';
-        recovery.clear();
+        notice = '请求 $id 已被取消；不会重新派发。';
+        terminal = true;
       } else if (report['status'] == 'not_started' && report['plan'] == null) {
-        _notice = '请求 $id 尚未开始。不会新建 ID 或自动重派；可显式放弃。';
+        notice = '请求 $id 尚未开始。不会新建 ID 或自动重派；可显式放弃。';
+        terminal = false;
       } else {
         throw StateError('invalid_focus_status');
       }
+      statusVerified = true;
+      setState(() {
+        _notice = notice;
+        if (terminal) recovery.clear();
+        // Never reuse the earlier form or grant after resolving a request.
+        // Keep the local draft intact until a separate scene read succeeds.
+        _state = null;
+      });
       final fresh = await _api.request('state');
       if (mounted) {
         setState(() {
@@ -245,7 +265,11 @@ class _FocusSheetState extends State<FocusSheet> {
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _error = '请求核对结果未知，不自动重派。');
+      if (mounted) {
+        setState(() {
+          _error = statusVerified ? _sceneReadFailure : '请求核对结果未知，不自动重派。';
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -290,7 +314,10 @@ class _FocusSheetState extends State<FocusSheet> {
                         : _request('state'),
               child: const Text('查询计划与请求状态'),
             ),
-            if (!current) const Text('当前不是主生物。可查询或取消旧计划；请返回伙伴面板明确选择主生物后新建。'),
+            if (_state == null && !_busy)
+              const Text('当前场景尚未核实，刷新后才能修改计划。')
+            else if (_state != null && !current)
+              const Text('当前不是主生物。可查询或取消旧计划；请返回伙伴面板明确选择主生物后新建。'),
             if (grantValid)
               SwitchListTile(
                 key: const Key('focus-grant'),

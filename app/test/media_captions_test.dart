@@ -205,6 +205,65 @@ void main() {
       client.close();
     },
   );
+  testWidgets('caption-only updates do not rebuild the speaking avatar', (
+    t,
+  ) async {
+    final controller = CreatureHomeController();
+    final client = MockClient(
+      (_) async => http.Response(
+        jsonEncode(state()),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      ),
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: CreatureHome(controller: controller, client: client),
+      ),
+    );
+    await controller.refreshMediaContext();
+    await t.pump();
+    final c = controller.mediaCaptions!;
+    final avatar = find.byType(StandInAvatar);
+    Widget previous = t.widget(avatar);
+    var changes = 0;
+    Future<void> sample() async {
+      await t.pump();
+      final next = t.widget(avatar);
+      if (!identical(previous, next)) changes++;
+      previous = next;
+    }
+
+    for (var turn = 0; turn < 8; turn++) {
+      final r = c.begin(state()['context'], 'hearing');
+      await sample();
+      final raw = response();
+      raw['result']['text'] = '模拟识别 ${turn + 1}';
+      expect(c.accept(r, raw, reply()), isTrue);
+      await sample();
+      expect(find.text('模拟识别 ${turn + 1}'), findsOneWidget);
+      c.voice(r, 'sense-one', 'preparing');
+      await sample();
+      expect(find.text('正在合成语音…'), findsOneWidget);
+      c.voice(r, 'sense-one', 'playing');
+      await sample();
+      expect(t.widget<StandInAvatar>(avatar).speaking, isTrue);
+      expect(find.text('你好，我在。'), findsOneWidget);
+      c.voice(r, 'sense-one', 'playing');
+      await sample();
+      c.voice(r, 'sense-one', 'completed');
+      await sample();
+      expect(t.widget<StandInAvatar>(avatar).speaking, isFalse);
+      expect(find.text('播放完成（不代表已被听到）'), findsOneWidget);
+      c.clear();
+      await sample();
+      expect(find.byKey(const Key('media-user-caption')), findsNothing);
+    }
+    // Identical fixture measures configuration updates, not FPS, battery or CPU.
+    expect(changes, 16);
+    await t.pumpWidget(const SizedBox());
+    client.close();
+  });
   test('failure after playing clears both old speech and mouth state', () {
     final c = BoundMediaCaptions()..bind(state());
     addTearDown(c.dispose);

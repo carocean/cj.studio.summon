@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -11,15 +12,18 @@ import 'package:summon_app/perception_capture.dart';
 class FakeCapture implements SenseCapture {
   int starts = 0, stops = 0, photos = 0, cancels = 0;
   bool denied = false;
+  Completer<void>? startGate, stopGate, nextCancelGate;
   @override
   Future<void> startHearing() async {
     starts++;
     if (denied) throw StateError('denied');
+    await startGate?.future;
   }
 
   @override
   Future<CapturedSense?> stopHearing() async {
     stops++;
+    await stopGate?.future;
     return CapturedSense(pcm16Wav(Uint8List(3200)), 'audio/wav');
   }
 
@@ -37,6 +41,9 @@ class FakeCapture implements SenseCapture {
   @override
   Future<void> cancel() async {
     cancels++;
+    final gate = nextCancelGate;
+    nextCancelGate = null;
+    await gate?.future;
   }
 
   @override
@@ -152,10 +159,12 @@ Future<void> tap(WidgetTester tester, String key) async {
 Future<void> connect(
   WidgetTester tester,
   Backend backend,
-  FakeCapture capture,
-) async {
+  FakeCapture capture, {
+  GlobalKey<NavigatorState>? navigatorKey,
+}) async {
   await tester.pumpWidget(
     MaterialApp(
+      navigatorKey: navigatorKey,
       home: PerceptionHome(client: backend.client, capture: capture),
     ),
   );
@@ -420,6 +429,93 @@ void main() {
       expect(b.calls.where((p) => p == '/v1/perceptions'), isEmpty);
     },
   );
+  testWidgets('returning before native cleanup cannot start retired hearing', (
+    tester,
+  ) async {
+    final backend = Backend()..grants.add('sense.hearing');
+    final capture = FakeCapture();
+    final key = GlobalKey<NavigatorState>();
+    await connect(tester, backend, capture, navigatorKey: key);
+
+    final cleanup = Completer<void>();
+    capture.nextCancelGate = cleanup;
+    final hear = find.byKey(const Key('hear'));
+    await tester.ensureVisible(hear);
+    await tester.tap(hear);
+    await tester.pump();
+    expect(capture.starts, 0);
+
+    unawaited(
+      key.currentState!.push<void>(
+        MaterialPageRoute(
+          builder: (_) => const Scaffold(body: Text('Foreground route')),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    key.currentState!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    cleanup.complete();
+    await tester.pumpAndSettle();
+
+    expect(capture.starts, 0);
+    expect(find.byKey(const Key('send-sense')), findsNothing);
+    expect(find.textContaining('重新录音'), findsOneWidget);
+    await tap(tester, 'hear');
+    expect(capture.starts, 1);
+    expect(backend.calls.where((p) => p == '/v1/perceptions'), isEmpty);
+  });
+  for (final phase in ['starting', 'recording', 'stopping', 'unsent']) {
+    testWidgets('covering perception retires hearing while $phase', (
+      tester,
+    ) async {
+      final backend = Backend()..grants.add('sense.hearing');
+      final capture = FakeCapture()
+        ..startGate = phase == 'starting' ? Completer<void>() : null
+        ..stopGate = phase == 'stopping' ? Completer<void>() : null;
+      final key = GlobalKey<NavigatorState>();
+      await connect(tester, backend, capture, navigatorKey: key);
+
+      final hear = find.byKey(const Key('hear'));
+      await tester.ensureVisible(hear);
+      await tester.tap(hear);
+      await tester.pump();
+      if (phase == 'stopping' || phase == 'unsent') {
+        await tester.tap(hear);
+        await tester.pump();
+      }
+      if (phase == 'unsent') {
+        expect(find.byKey(const Key('send-sense')), findsOneWidget);
+      }
+      final beforeCover = capture.cancels;
+      unawaited(
+        key.currentState!.push<void>(
+          MaterialPageRoute(
+            builder: (_) => const Scaffold(body: Text('Foreground route')),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Foreground route'), findsOneWidget);
+      expect(capture.cancels, greaterThan(beforeCover));
+
+      capture.startGate?.complete();
+      capture.stopGate?.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Foreground route'), findsOneWidget);
+      key.currentState!.pop();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('send-sense')), findsNothing);
+      expect(find.textContaining('重新录音'), findsOneWidget);
+      expect(capture.starts, 1);
+      await tester.pump(const Duration(seconds: 15));
+      expect(capture.stops, phase == 'stopping' || phase == 'unsent' ? 1 : 0);
+      expect(backend.calls.where((p) => p == '/v1/perceptions'), isEmpty);
+    });
+  }
   testWidgets(
     'unavailable engine reports failure, removes raw pending media and has no mock fallback',
     (tester) async {

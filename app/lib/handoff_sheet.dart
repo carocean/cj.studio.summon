@@ -246,6 +246,7 @@ class _HandoffSheetState extends State<HandoffSheet>
   List<Map<String, dynamic>> _history = [];
   String? _selected, _message;
   bool _busy = false, _foreground = true, _unknown = false;
+  bool _mutationPending = false, _planStale = false;
   int _epoch = 0;
   @override
   void initState() {
@@ -257,146 +258,174 @@ class _HandoffSheetState extends State<HandoffSheet>
 
   bool _current(int e) {
     if (!mounted || !_foreground || e != _epoch) return false;
-    if (ModalRoute.of(context)?.isCurrent == false) {
+    if (ModalRoute.isCurrentOf(context) == false) {
       _epoch++;
-      setState(() {
-        _unknown = true;
-        _busy = false;
-        _scene = null;
-        _message = '交接期间页面已变化，请核对原交接；不会自动重派。';
-      });
+      setState(_interruptReadOrAction);
       return false;
     }
     return true;
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    _foreground = state == AppLifecycleState.resumed;
-    if (!_foreground) {
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Observe route transitions when they happen, not only when a reply
+    // arrives: the user may already have returned by then.
+    final isCurrent = ModalRoute.isCurrentOf(context);
+    if (isCurrent == false && _busy) {
       _epoch++;
-      setState(() {
-        _unknown = _unknown || _busy;
-        _busy = false;
-        _scene = null;
-        _message = '已暂停。请核对交接状态，不会自动重派。';
-      });
+      _interruptReadOrAction();
+    }
+  }
+
+  void _interruptReadOrAction() {
+    final wasBusy = _busy;
+    _unknown = _unknown || _mutationPending;
+    _mutationPending = false;
+    _planStale = true;
+    _busy = false;
+    _scene = null;
+    _message = _unknown
+        ? '交接待核对。请查询原交接；不会自动重派。'
+        : wasBusy
+        ? '读取未完成。请刷新交接状态；不会自动重派。'
+        : '已暂停。请刷新交接状态；不会自动重派。';
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (_foreground == foreground) return;
+    _foreground = foreground;
+    if (!foreground) {
+      _epoch++;
+      setState(_interruptReadOrAction);
     } else {
       setState(() {});
     }
   }
 
+  Map<String, dynamic> _validateSelected(dynamic response) {
+    final plan = validatedHandoff(response);
+    if (plan == null ||
+        plan['handoffId'] != _selected ||
+        (_plan != null &&
+            _plan!['handoffId'] == _selected &&
+            !_samePlan(plan, _plan!))) {
+      throw StateError('invalid handoff');
+    }
+    return plan;
+  }
+
+  void _acceptExactPlan(Map<String, dynamic> plan) {
+    setState(() {
+      _plan = plan;
+      _selected = plan['handoffId'];
+      _unknown = false;
+      _mutationPending = false;
+      _planStale = false;
+    });
+  }
+
   Future<void> _run(String action, [String? id]) async {
     if (_busy || !_foreground) return;
+    if (_unknown &&
+        ((action != 'list' && action != 'status' && action != 'cancel') ||
+            (id != null && _selected != null && id != _selected))) {
+      return;
+    }
     final e = ++_epoch;
+    var exactPlanRead = false;
     setState(() {
       _busy = true;
       _message = null;
+      if (id != null) {
+        if (id != _selected) _plan = null;
+        _selected = id;
+      }
     });
-    if (id != null) {
-      if (id != _selected) setState(() => _plan = null);
-      _selected = id;
-    }
     try {
       if (action == 'list') {
         final response = await _api.request('handoff-list', {});
+        if (!_current(e)) return;
         final history = validatedHandoffList(response);
         if (history == null) throw StateError('invalid history');
-        final scene = await _api.request('state');
-        if (!_current(e)) return;
-        Map<String, dynamic>? plan;
+        setState(() => _history = history);
         if (_selected != null) {
-          plan = validatedHandoff(
-            await _api.request('handoff-status', {'handoffId': _selected}),
-          );
-          if (plan == null ||
-              plan['handoffId'] != _selected ||
-              (_plan != null &&
-                  _plan!['handoffId'] == _selected &&
-                  !_samePlan(plan, _plan!))) {
-            throw StateError('invalid status');
-          }
-        }
-        if (!_current(e)) return;
-        setState(() {
-          _history = history;
-          _scene = scene;
-          _plan = plan;
-          _unknown = false;
-        });
-      } else {
-        if (_unknown && action != 'status' && action != 'cancel') return;
-        Map<String, dynamic> response;
-        if (action == 'prepare' || action == 'confirm') {
-          final scene = await _api.request('state');
-          if (!_current(e)) return;
-          if (!canPrepareHandoff(scene) ||
-              (action == 'confirm' &&
-                  (_plan == null || !handoffMatchesScene(_plan!, scene)))) {
-            setState(() {
-              _scene = scene;
-              _unknown = true;
-              _message = '主生物或草稿已变化，请核对原交接；不会重新授权。';
-            });
-            return;
-          }
-          if (action == 'prepare') {
-            setState(() {
-              _selected = null;
-              _plan = null;
-            });
-            response = await _api.request('handoff-prepare', {
-              'context': scene['context'],
-            });
-          } else {
-            response = await _api.request('handoff-confirm', {
-              'handoffId': _selected,
-              'confirmation': 'share-synthetic-draft',
-            });
-          }
-          if (!_current(e)) return;
-          final plan = validatedHandoff(response);
-          if (plan == null ||
-              (action == 'confirm' &&
-                  (plan['handoffId'] != _selected ||
-                      !_samePlan(plan, _plan!))) ||
-              (plan['status'] == 'prepared' &&
-                  !handoffMatchesScene(plan, scene))) {
-            throw StateError('invalid handoff');
-          }
-          setState(() {
-            _scene = scene;
-            _plan = plan;
-            _selected = plan['handoffId'];
-            _unknown = false;
-          });
-        } else {
-          response = await _api.request('handoff-$action', {
+          final status = await _api.request('handoff-status', {
             'handoffId': _selected,
           });
           if (!_current(e)) return;
-          final plan = validatedHandoff(response);
-          if (plan == null ||
-              plan['handoffId'] != _selected ||
-              (_plan != null &&
-                  _plan!['handoffId'] == _selected &&
-                  !_samePlan(plan, _plan!))) {
-            throw StateError('invalid handoff');
-          }
-          final scene = await _api.request('state');
-          if (!_current(e)) return;
+          _acceptExactPlan(_validateSelected(status));
+          exactPlanRead = true;
+        }
+        final scene = await _api.request('state');
+        if (!_current(e)) return;
+        setState(() {
+          _scene = scene;
+          _unknown = false;
+          _planStale = false;
+        });
+      } else if (action == 'prepare' || action == 'confirm') {
+        final scene = await _api.request('state');
+        if (!_current(e)) return;
+        if (!canPrepareHandoff(scene) ||
+            (action == 'confirm' &&
+                (_plan == null || !handoffMatchesScene(_plan!, scene)))) {
           setState(() {
-            _scene = scene;
-            _plan = plan;
-            _unknown = false;
+            _scene = null;
+            _planStale = true;
+            _message = '主生物或草稿已变化，请核对原交接；不会重新授权。';
+          });
+          return;
+        }
+        if (action == 'prepare') {
+          setState(() {
+            _selected = null;
+            _plan = null;
           });
         }
+        _mutationPending = true;
+        final response = await _api.request('handoff-$action', {
+          if (action == 'prepare') 'context': scene['context'],
+          if (action == 'confirm') ...{
+            'handoffId': _selected,
+            'confirmation': 'share-synthetic-draft',
+          },
+        });
+        if (!_current(e)) return;
+        final plan = action == 'confirm'
+            ? _validateSelected(response)
+            : validatedHandoff(response);
+        if (plan == null ||
+            (plan['status'] == 'prepared' &&
+                !handoffMatchesScene(plan, scene))) {
+          throw StateError('invalid handoff');
+        }
+        _acceptExactPlan(plan);
+        setState(() => _scene = scene);
+      } else {
+        _mutationPending = action == 'cancel';
+        final response = await _api.request('handoff-$action', {
+          'handoffId': _selected,
+        });
+        if (!_current(e)) return;
+        _acceptExactPlan(_validateSelected(response));
+        exactPlanRead = true;
+        final scene = await _api.request('state');
+        if (!_current(e)) return;
+        setState(() => _scene = scene);
       }
     } catch (_) {
       if (_current(e)) {
         setState(() {
-          _unknown = true;
-          _message = '响应未确认或格式不符。请核对列表/原交接，不会自动重派。';
+          _unknown = _unknown || _mutationPending;
+          _mutationPending = false;
+          _planStale = !exactPlanRead;
+          _scene = null;
+          _message = _unknown
+              ? '响应未确认或格式不符。请核对列表/原交接，不会自动重派。'
+              : '读取失败。请刷新交接状态；不会自动重派。';
         });
       }
     } finally {
@@ -447,7 +476,13 @@ class _HandoffSheetState extends State<HandoffSheet>
                 key: Key('handoff-history-${h['handoffId']}'),
                 title: Text('${h['coordinatorId']} → work · ${h['status']}'),
                 subtitle: Text(h['handoffId']),
-                onTap: enabled ? () => _run('status', h['handoffId']) : null,
+                onTap:
+                    enabled &&
+                        (!_unknown ||
+                            _selected == null ||
+                            h['handoffId'] == _selected)
+                    ? () => _run('status', h['handoffId'])
+                    : null,
               ),
             if (p != null) ...[
               const Divider(),
@@ -464,7 +499,7 @@ class _HandoffSheetState extends State<HandoffSheet>
                 '用途：合成草稿字段回传。单次限额：3 calls / ${p['budget']['bytes']} UTF-8 字节；到期 ${_deadline(p['expiresAt'])}',
               ),
               Text(
-                '${_unknown ? '上次已知状态' : '状态'}：${p['status']}',
+                '${_unknown || _planStale ? '上次已知状态' : '状态'}：${p['status']}',
                 key: const Key('handoff-status'),
               ),
               if (['cancelled', 'expired', 'blocked'].contains(p['status']))

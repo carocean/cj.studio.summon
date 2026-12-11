@@ -46,6 +46,19 @@ export class CreatureMarket {
     return sealed('market-request-status', { requestId: input.requestId,
       status: record?.value.status ?? 'not_started', receipt: record?.value.receipt ?? null });
   }
+  // Explicit local receipt read, independent of the bounded history window.
+  // Missing, non-completed and different tuples share one unverified result.
+  exactReceipt(handle, raw) {
+    const owner = this.#auth.resolve(handle);
+    const input = spec(raw, ['productId', 'instanceId', 'from', 'to', 'requestId']);
+    checkProduct(input.productId); id(input.instanceId); id(input.requestId);
+    if (!['A', 'B', 'C'].includes(input.from) || !['A', 'B', 'C'].includes(input.to)) deny('synthetic_route_scope');
+    const prior = this.#store.get(key('request', owner, input.requestId))?.value;
+    const receipt = prior?.status === 'completed' && prior.inputDigest === digest('route-input', input)
+      ? prior.receipt : null;
+    return sealed('market-exact-receipt', { requestId: input.requestId,
+      status: receipt ? 'completed' : 'unverified', receipt });
+  }
   subscribe(handle, raw) {
     const owner = this.#auth.resolve(handle), s = spec(raw, ['productId']); checkProduct(s.productId);
     return this.#store.transaction(tx => {

@@ -112,3 +112,33 @@ does not resend the original route. Replayed receipts are visibly identified as
 history with no new service call; the renderer requires an explicit Boolean
 `replayed` field. A completed request older than the visible receipt window is
 still known completed from its status, not incorrectly labeled pending forever.
+
+## Matching receipts after a lost route reply (v0.4.0)
+
+The on-demand market keeps the original route request ID, provider instance
+and endpoints while the result is unknown. A successful reply must contain
+the exact validated route. If the reply is lost, refreshing is read-only:
+a completed ledger entry requires exactly one matching historical receipt
+with the correct provider, endpoints and synthetic path. Matching that
+receipt does not turn it into a new route card or issue another calculation.
+
+If the receipt is absent or ambiguous, the scene refresh withholds success.
+The separate “查询原请求回执（不重派）” action can retrieve a receipt outside
+both bounded windows. It posts the original request ID, fixed product,
+provider instance and A/B/C endpoints to the guarded local
+`/scene/market-receipt-status` endpoint. The market reads one record for the
+existing local owner and confirms the complete stored tuple. Missing,
+not-completed and nonmatching tuples return `unverified` with no receipt.
+The app independently checks the exact receipt and synthetic path.
+
+The read does not dispatch, reauthorize, change scene or render a historical
+map. It only verifies the original completed fact; an unverified reply leaves
+the original request unresolved. The ordinary refresh still verifies
+(failed/cancelled) terminal status. The exact lookup does not create another
+source of request state or widen the aggregate receipt history.
+
+The user-facing path is tested from CreatureHome. The loopback Node/SQLite
+test posts one original route plus seventeen later routes, proving the
+original is outside both windows and exact verification has no side effect.
+These are local synthetic tests only: no live maps, device behavior, fees,
+remote providers, or multi-user HTTP authentication are verified.

@@ -41,6 +41,7 @@ class CreatureSenseSheet extends StatefulWidget {
     String,
     Map<String, dynamic>,
     Map<String, dynamic>,
+    bool Function(),
   )?
   onOpenInteraction;
   @override
@@ -53,6 +54,7 @@ class _CreatureSenseSheetState extends State<CreatureSenseSheet>
   late final SenseCapture _capture;
   late final CreatureVoicePlayer _voice;
   bool _voiceAvailable = false, _voiceActive = false;
+  bool _preparingHearing = false;
   int _voiceEpoch = 0;
   String? _voiceMessage;
   int? _captionRound;
@@ -147,6 +149,8 @@ class _CreatureSenseSheetState extends State<CreatureSenseSheet>
             ? '仅查到历史创建事实，不自动重开。'
             : r['kind'] == 'form'
             ? '已创建空的临时表单，尚未保存。'
+            : r['plannerInvoked'] == false
+            ? '没有生成新的表单。'
             : '模型建议（未朗读、未执行）：${r['proposal'][r['kind'] == 'clarify' ? 'question' : 'reason']}';
       });
     } catch (error) {
@@ -206,24 +210,39 @@ class _CreatureSenseSheetState extends State<CreatureSenseSheet>
         r['replayed'] == true) {
       return;
     }
+    bool mayOpen() =>
+        mounted &&
+        epoch == _epoch &&
+        identical(_generated, r) &&
+        ModalRoute.of(context)?.isCurrent == true;
+
+    void notOpened() {
+      if (!mayOpen()) return;
+      setState(() {
+        _generated = null;
+        _generationMessage = '当前状态未确认，未打开表单。';
+      });
+    }
+
     setState(() => _generationBusy = true);
     try {
       await _stopVoice(ensureStopped: true);
-      if (!await _generationAuthority(event, epoch) ||
-          !identical(_generated, r)) {
+      if (!mayOpen() ||
+          !await _generationAuthority(event, epoch) ||
+          !mayOpen()) {
         return;
       }
       if (!mounted) return;
-      await widget.onOpenInteraction?.call(
+      final opened = await widget.onOpenInteraction?.call(
         context,
         r['creation']['ack']['sessionId'],
         Map<String, dynamic>.from(event['frame']),
         Map<String, dynamic>.from(event),
+        mayOpen,
       );
+      if (opened != true) notOpened();
     } catch (_) {
-      if (mounted && epoch == _epoch) {
-        setState(() => _generationMessage = '当前状态未确认，未打开表单。');
-      }
+      notOpened();
     } finally {
       if (mounted && epoch == _epoch) setState(() => _generationBusy = false);
     }
@@ -383,6 +402,36 @@ class _CreatureSenseSheetState extends State<CreatureSenseSheet>
     });
   }
 
+  bool get _hasUnsentHearing =>
+      _hearing &&
+      (_preparingHearing ||
+          _permissionTransition ||
+          _recording ||
+          _pending != null);
+
+  bool get _covered => ModalRoute.of(context)?.isCurrent == false;
+
+  void _retireCoveredHearing() {
+    _epoch++;
+    _limit?.cancel();
+    _limit = null;
+    _recording = false;
+    _pending = null;
+    _sendOnStop = false;
+    _busy = false;
+    _locked = true;
+    _error = '页面已切换，本轮录音未发送。请关闭后重新进入听觉。';
+    unawaited(_capture.cancel().catchError((_) {}));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Covering this route is not app backgrounding. Retire only unsent
+    // hearing; intentional camera children and sent receipts keep their paths.
+    if (_covered && _hasUnsentHearing && !_locked) _retireCoveredHearing();
+  }
+
   Future<void> _begin() async {
     if (!_available || _locked || _context == null || _routeRequestPending) {
       return;
@@ -392,8 +441,17 @@ class _CreatureSenseSheetState extends State<CreatureSenseSheet>
     _generationAttempted = false;
     _generationMessage = null;
     final epoch = _epoch;
-    await _stopVoice(ensureStopped: true);
+    _preparingHearing = _hearing;
+    try {
+      await _stopVoice(ensureStopped: true);
+    } finally {
+      _preparingHearing = false;
+    }
     if (!mounted || epoch != _epoch || _locked) return;
+    if (_hearing && _covered) {
+      setState(_retireCoveredHearing);
+      return;
+    }
     widget.captions?.clear();
     setState(() {
       _pending = null;
@@ -408,6 +466,10 @@ class _CreatureSenseSheetState extends State<CreatureSenseSheet>
         await _capture.startHearing();
         if (!mounted || epoch != _epoch) {
           await _capture.cancel();
+          return;
+        }
+        if (_covered) {
+          setState(_retireCoveredHearing);
           return;
         }
         setState(() => _recording = true);
@@ -439,6 +501,10 @@ class _CreatureSenseSheetState extends State<CreatureSenseSheet>
     final epoch = _epoch;
     final media = await _capture.stopHearing();
     if (!mounted || epoch != _epoch) return;
+    if (_covered) {
+      setState(_retireCoveredHearing);
+      return;
+    }
     setState(() => _recording = false);
     _accept(media);
     if (_sendOnStop && allowAutoSend && _pending != null) await _send();

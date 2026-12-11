@@ -1,4 +1,4 @@
-# Summon runtime · 合成场景纵切 0.3.0
+# Summon runtime · 合成场景纵切 0.4.0
 
 运行单机 Node.js 的生物/情境/结构化场景编排，调用独立微内核。不需要 ECM、LLM 密钥或银行账户。
 

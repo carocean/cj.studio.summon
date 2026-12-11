@@ -1,13 +1,14 @@
 name: summon_app
 description: Summon AI creature runtime client prototype
 publish_to: none
-version: 0.18.0+18
+version: 0.19.0+19
 environment:
   sdk: '>=3.14.0 <4.0.0'
   flutter: '>=3.50.0'
 dependencies:
   audioplayers: ^6.8.1
   camera: ^0.12.2
+  characters: 1.4.1
   crypto: ^3.0.8
   flutter:
     sdk: flutter

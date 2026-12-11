@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import 'creature_registry.dart';
@@ -27,7 +28,9 @@ class BoundMediaCaptions extends ChangeNotifier {
 
   String? userText, creatureText, userStatus, creatureStatus;
   String? _eventId, _reply, _modality;
-  bool speaking = false;
+  final _speaking = ValueNotifier<bool>(false);
+  bool get speaking => _speaking.value;
+  ValueListenable<bool> get speakingChanges => _speaking;
   bool get visible => userStatus != null || creatureStatus != null;
   bool _same(dynamic frame) =>
       frame is Map &&
@@ -138,10 +141,10 @@ class BoundMediaCaptions extends ChangeNotifier {
     userText = null;
     creatureText = null;
     creatureStatus = null;
-    speaking = false;
     _reply = null;
     _eventId = null;
     userStatus = '识别失败，未确认内容';
+    _speaking.value = false;
     _changed();
   }
 
@@ -153,8 +156,8 @@ class BoundMediaCaptions extends ChangeNotifier {
       return;
     }
     if (phase == 'preparing') creatureText = null;
-    speaking = phase == 'playing';
-    if (speaking) creatureText = _reply;
+    final playing = phase == 'playing';
+    if (playing) creatureText = _reply;
     creatureStatus = switch (phase) {
       'preparing' => '正在合成语音…',
       'playing' => '生物正在说',
@@ -164,6 +167,7 @@ class BoundMediaCaptions extends ChangeNotifier {
       'failed' => '语音合成或播放失败',
       _ => '播放器尚未确认播放',
     };
+    _speaking.value = playing;
     _changed();
   }
 
@@ -186,13 +190,14 @@ class BoundMediaCaptions extends ChangeNotifier {
     _timer = null;
     userText = creatureText = userStatus = creatureStatus = _eventId = _reply =
         null;
-    speaking = false;
+    _speaking.value = false;
     notifyListeners();
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _speaking.dispose();
     _timer?.cancel();
     super.dispose();
   }

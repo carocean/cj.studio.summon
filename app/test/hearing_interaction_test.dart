@@ -80,6 +80,7 @@ void main() {
     expect(validatedHearingGeneration(result(), source), isNotNull);
     for (final mutate in <void Function(Map)>[
       (r) => r['speech'] = 'invented',
+      (r) => r['plannerInvoked'] = false,
       (r) => r['modelId'] = '\ud800',
       (r) => r['modelId'] = 'bad\nmodel',
       (r) => r['voiceAvailable'] = true,
@@ -161,7 +162,12 @@ void main() {
       },
     );
   }
-  for (final handoff in ['show', 'revoke-during-read', 'new-route']) {
+  for (final handoff in [
+    'show',
+    'revoke-during-read',
+    'new-route',
+    'cancel-opening',
+  ]) {
     testWidgets(
       'Home generation handoff $handoff never replaces another route',
       (t) async {
@@ -169,13 +175,16 @@ void main() {
         final controller = CreatureHomeController();
         final session = temporary.fixture()..['context'] = source['context'];
         var revoke = false;
+        var generations = 0, reads = 0, saves = 0;
         final reading = Completer<http.Response>();
         final client = MockClient((r) async {
           if (r.url.path.endsWith('/usage') ||
               r.url.path.split('/').last.startsWith('usage-')) {
             return http.Response('{"error":"usage_fixture_disabled"}', 400);
           }
+          if (r.url.path.endsWith('interaction-save')) saves++;
           if (r.url.path.endsWith('interaction-generate')) {
+            generations++;
             return b.reply(result());
           }
           if (r.url.path.endsWith('interaction-current')) {
@@ -185,8 +194,11 @@ void main() {
             });
           }
           if (r.url.path.endsWith('interaction-read')) {
+            reads++;
             if (handoff == 'revoke-during-read') revoke = true;
-            if (handoff == 'new-route') return reading.future;
+            if (['new-route', 'cancel-opening'].contains(handoff)) {
+              return reading.future;
+            }
             return b.reply(session);
           }
           if (r.url.path.endsWith('/state')) {
@@ -227,19 +239,34 @@ void main() {
         await sense.capture(t);
         await sense.tap(t, 'bound-send');
         await sense.tap(t, 'hearing-generate');
-        if (handoff == 'new-route') {
+        if (['new-route', 'cancel-opening'].contains(handoff)) {
           await t.ensureVisible(
             find.byKey(const Key('hearing-generation-open')),
           );
           await t.tap(find.byKey(const Key('hearing-generation-open')));
           await home.idle(t);
-          final next = controller.present(CreatureIntent.hearing);
-          await home.idle(t);
-          expect(await next, CreaturePresentationResult.shown);
+          expect(find.byType(CreatureSenseSheet), findsOneWidget);
+          expect(reads, 1);
+          if (handoff == 'new-route') {
+            controller.dismiss();
+            await home.idle(t);
+            final next = controller.present(CreatureIntent.hearing);
+            await home.idle(t);
+            expect(await next, CreaturePresentationResult.shown);
+          } else {
+            await sense.tap(t, 'hearing-generation-cancel');
+          }
           reading.complete(b.reply(session));
           await home.idle(t);
           expect(find.byType(CreatureSenseSheet), findsOneWidget);
           expect(find.byType(TemporaryInteractionSheet), findsNothing);
+          if (handoff == 'cancel-opening') {
+            expect(find.text('已取消等待，结果待核查；不重发。'), findsOneWidget);
+            expect(
+              find.byKey(const Key('hearing-generation-open')),
+              findsNothing,
+            );
+          }
         } else {
           await t.ensureVisible(
             find.byKey(const Key('hearing-generation-open')),
@@ -250,6 +277,14 @@ void main() {
             find.byType(TemporaryInteractionSheet),
             handoff == 'show' ? findsOneWidget : findsNothing,
           );
+          if (handoff == 'revoke-during-read') {
+            expect(find.byType(CreatureSenseSheet), findsOneWidget);
+            expect(find.text('当前状态未确认，未打开表单。'), findsOneWidget);
+            expect(
+              find.byKey(const Key('hearing-generation-open')),
+              findsNothing,
+            );
+          }
           if (handoff == 'show') {
             await t.enterText(
               find.byKey(const ValueKey('interaction-subject')),
@@ -270,6 +305,8 @@ void main() {
             );
           }
         }
+        expect(generations, 1);
+        expect(saves, 0);
         await t.pumpWidget(const SizedBox());
         client.close();
         b.client.close();
@@ -287,6 +324,7 @@ void main() {
     'unknown',
     'disabled',
     'open-draft',
+    'spoken-withdrawal',
     'state-failure',
     'post-revoke',
     'post-expired',
@@ -372,7 +410,7 @@ void main() {
               voicePlayer: sense.FakeVoicePlayer(),
               enableInteractionGeneration: mode != 'default',
               captions: captions,
-              onOpenInteraction: (_, _, _, _) async {
+              onOpenInteraction: (_, _, _, _, _) async {
                 opened++;
                 return true;
               },
@@ -405,6 +443,18 @@ void main() {
           }
           if (mode == 'next-round') await sense.tap(t, 'bound-capture');
           final generatedResult = result();
+          if (mode == 'spoken-withdrawal') {
+            generatedResult['kind'] = 'none';
+            generatedResult['modelId'] = null;
+            generatedResult['plannerInvoked'] = false;
+            generatedResult['creation'] = null;
+            generatedResult['proposal'] = {
+              'kind': 'none',
+              'reason': '没有生成新的表单。',
+              'authorityGranted': false,
+              'semanticsVerified': false,
+            };
+          }
           if (mode.startsWith('clarify-')) {
             generatedResult['kind'] = 'clarify';
             generatedResult['creation'] = null;
@@ -488,6 +538,10 @@ void main() {
           }
           if (mode == 'disabled') {
             expect(find.text('宿主未启用模型生成。未生成界面。'), findsOneWidget);
+          }
+          if (mode == 'spoken-withdrawal') {
+            expect(find.text('没有生成新的表单。'), findsOneWidget);
+            expect(find.textContaining('模型建议'), findsNothing);
           }
           if (mode == 'open-draft') {
             expect(find.text('保留了正在编辑的表单。请先回到它处理，未创建新表单。'), findsOneWidget);

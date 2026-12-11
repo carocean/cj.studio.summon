@@ -1,4 +1,4 @@
-# Local vision result lifecycle (Unreleased)
+# Local vision result lifecycle (v0.4.0)
 
 SceneLab's loopback vision endpoint treats OCR as a bounded observation of the
 currently selected creature. Recognized text is not an instruction or permission
@@ -29,3 +29,15 @@ Optionally point `SENSE_PYTHON` to your Python virtual environment. The opt-in
 test generates its own fixture, downloads nothing, sends no input over a
 non-loopback connection and exercises neither a camera nor a live model.
 SceneLab remains a local demo, not a production authorization or iPhone test.
+
+## Navigation coverage (v0.4.0)
+
+A one-shot camera route loses capture ownership when another route covers it,
+even if the app stays in the foreground. It requests camera disposal once. A
+late capture is cleaned up without reading its payload or passing media to a
+different route. Uncovering the original page shows the closed state; the
+user must explicitly open a new camera to capture again.
+
+The Flutter regression covers a real route transition with a fake camera
+session and a local temporary-file fixture. No camera hardware, cloud
+processing, device permission prompt, or continuous sensing is involved.

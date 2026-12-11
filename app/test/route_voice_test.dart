@@ -26,6 +26,16 @@ Map<String, dynamic> audio() => {
   'model': 'test',
   'realProcessing': true,
 };
+
+class HeldFirstStop extends FakeVoicePlayer {
+  final release = Completer<void>();
+  @override
+  Future<void> stop() async {
+    await super.stop();
+    if (stops == 1) await release.future;
+  }
+}
+
 void main() {
   test('receipt voice exact envelope and audio limits', () {
     final a = audio();
@@ -92,6 +102,84 @@ void main() {
     await t.pump();
     expect(player.plays, 0);
   });
+  testWidgets('old cleanup cannot overwrite a new successful voice result', (
+    t,
+  ) async {
+    final player = HeldFirstStop();
+    int calls = 0;
+    final api = SceneExperimentApi(
+      MockClient((req) async {
+        calls++;
+        if (calls == 1) return http.Response('{}', 500);
+        final payload = audio()..['context'] = jsonDecode(req.body)['context'];
+        return http.Response(jsonEncode(payload), 200);
+      }),
+    );
+    Future<void> render(int revision) {
+      final s = state();
+      s['context']['sceneRevision'] = revision;
+      return t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: RouteVoiceControl(state: s, api: api, player: player),
+          ),
+        ),
+      );
+    }
+
+    final speak = find.byKey(const Key('route-speak'));
+    final success = find.text('此回执语音已交给本机播放器；不会自动重播。');
+    await render(4);
+    await t.tap(speak);
+    await t.pumpAndSettle();
+    expect(player.stops, 1);
+    await render(5);
+    await t.tap(speak);
+    await t.pumpAndSettle();
+    expect(player.plays, 1);
+    expect(success, findsOneWidget);
+    player.release.complete();
+    await t.pumpAndSettle();
+    expect(success, findsOneWidget);
+    expect(find.text('合成或播放未确认，不自动重试。'), findsNothing);
+    expect(calls, 2);
+  });
+
+  testWidgets('an old manual stop does not unlock a newer request', (t) async {
+    final player = HeldFirstStop(), pending = Completer<http.Response>();
+    final api = SceneExperimentApi(MockClient((_) => pending.future));
+    Future<void> render(int revision) {
+      final s = state();
+      s['context']['sceneRevision'] = revision;
+      return t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: RouteVoiceControl(state: s, api: api, player: player),
+          ),
+        ),
+      );
+    }
+
+    final speak = find.byKey(const Key('route-speak'));
+    await render(4);
+    await t.tap(find.text('停止回执朗读'));
+    await t.pumpAndSettle();
+    expect(player.stops, 1);
+    await render(5);
+    await t.tap(speak);
+    await t.pumpAndSettle();
+    expect(t.widget<OutlinedButton>(speak).onPressed, isNull);
+    player.release.complete();
+    await t.pumpAndSettle();
+    final stillBusy = t.widget<OutlinedButton>(speak).onPressed == null;
+    final payload = audio()
+      ..['context'] = {'creatureId': 'maps-one', 'sceneRevision': 5};
+    pending.complete(http.Response(jsonEncode(payload), 200));
+    await t.pumpAndSettle();
+    expect(stillBusy, isTrue);
+    expect(player.plays, 1);
+  });
+
   testWidgets('receipt/context change invalidates delayed audio', (t) async {
     final player = FakeVoicePlayer(), hold = Completer<http.Response>();
     final api = SceneExperimentApi(MockClient((_) => hold.future));

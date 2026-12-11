@@ -117,3 +117,36 @@ characters, bounded text, malformed C1 values, CAS/overflow/version rejection an
 unchanged-state checks. No public source was downloaded or represented as verified.
 No Flutter reading UI, book provider, durable progress, model understanding or camera
 consent is claimed by this module.
+
+## Background-only edits (v0.4.0)
+
+When the active local reader receives a single new revision that changes only
+the background, it repaints at the current scroll position. It neither writes
+progress nor changes the canonical source anchor. The earlier viewport
+observation is still retired, so a delayed continuation cannot use the old
+revision. A simultaneous font-size or viewport geometry change follows the
+normal canonical-anchor reflow instead of carrying old pixels into new text.
+
+The real Home route widget regression is
+`app/test/local_reading_host_test.dart`. From `app/` with the pinned Flutter
+dependencies already resolved, run:
+
+```sh
+CI=true flutter test --no-pub test/local_reading_host_test.dart
+```
+
+This is a local host-controlled edit, not a new speech command, a persistent
+bookmark, turn-by-gaze, or a physical-device acceptance test.
+
+## Dismissing the requested continuation control (v0.4.0)
+
+When the explicitly requested `Continue reading` control has keyboard focus,
+press and release Escape to hide it without leaving the reader, moving the text,
+or saving progress. Escape cancels a pending Space/Enter advance. Holding the key
+does not repeat the action. If the original control request is replaced before
+release, the old key cannot dismiss the replacement. Keyboard focus elsewhere is
+not intercepted.
+
+The focus and scroll-settling checks use the real local Home route in
+`app/test/local_reading_host_test.dart`. They do not enable a default button,
+voice shortcut, persistent bookmark, or device permission.

@@ -103,6 +103,16 @@ export class SceneLab {
  configureReadingAccess(raw){this.#open();const r=clean(raw,['resourceId','contentDigest','enabled','expectedGeneration']);return this.#reading.setAccess(this.#admin,{...r,ownerId:'demo-owner'});}
  readingState(){this.#open();return Object.freeze({epoch:this.#reading.epoch,persistence:'volatile'});}
  openReading(raw){this.#open();const r=clean(raw,['commandId','epoch','viewId','resourceId','contentDigest','presentation']);const {commandId,...spec}=r;return this.#reading.open(this.#owner,commandId,spec);}
+ // Local host only: do not add these to scene-server or the preview allowlist.
+ updateLocalReadingAppearance(raw){
+  this.#open();const {commandId,...spec}=clean(raw,['commandId','epoch','viewId','expectedRevision','changes']);
+  fields(spec.changes,[],['background','fontRef','textScalePermille']);
+  return this.#reading.updatePresentation(this.#owner,commandId,spec);
+ }
+ moveLocalReadingAnchor(raw){
+  this.#open();const {commandId,...spec}=clean(raw,['commandId','epoch','viewId','expectedRevision','anchor']);
+  return this.#reading.updateAnchor(this.#owner,commandId,spec);
+ }
  readReading(raw){this.#open();return this.#reading.read(this.#owner,raw);}
  queryReading(raw){this.#open();return this.#reading.query(this.#owner,raw);}
  closeReading(raw){this.#open();const r=clean(raw,['commandId','epoch','viewId','expectedRevision']);const {commandId,...spec}=r;return this.#reading.close(this.#owner,commandId,spec);}
@@ -121,6 +131,7 @@ export class SceneLab {
  reviseInteraction(raw){return this.#interactionCommand('revise',raw);}
  // Trusted host only: no HTTP binding and no model-produced confirmation.
  narrowInteraction(raw){return this.#interactionCommand('narrow',raw);}
+ previewNarrowInteraction(raw){this.#open();return this.#interactions.previewNarrow(this.#owner,raw);}
  readInteraction(raw){this.#open();return this.#interactions.read(this.#owner,raw);}
  editInteraction(raw){return this.#interactionCommand('edit',raw);}
  saveInteraction(raw){return this.#interactionCommand('save',raw);}
@@ -227,6 +238,7 @@ export class SceneLab {
  }
  subscribeCreature(raw){this.#open();this.#market.subscribe(this.#owner,raw);this.#handoff.invalidatePending(this.#owner);return this.state();}
  grantRoute(raw){this.#open();this.#market.grantRoute(this.#owner,raw);return this.state();}
+ queryMarketReceipt(raw){this.#open();return this.#market.exactReceipt(this.#owner,raw);}
  cancelRouteRequest(raw){this.#open();this.#market.cancelRequest(this.#owner,raw);return this.state();}
  unsubscribeCreature(raw){this.#open();this.#market.unsubscribe(this.#owner,raw);this.#handoff.invalidatePending(this.#owner);return this.state();}
  async requestRoute(raw){

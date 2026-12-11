@@ -20,6 +20,7 @@ class InteractionDraftState {
   bool resumeReadOnly = false;
   bool stale = false, closed = false;
   String? message;
+  final _handledNarrowReviews = <String>{};
   bool get dirty =>
       view != null &&
       interactionCanonical(values) !=
@@ -38,6 +39,8 @@ class TemporaryInteractionSheet extends StatefulWidget {
     this.onPauseForHearing,
     this.onTextDemand,
     this.onReturnToDraft,
+    this.narrowReview,
+    this.onNarrowReviewDecision,
   });
   final SceneExperimentApi api;
   final String sessionId;
@@ -48,6 +51,10 @@ class TemporaryInteractionSheet extends StatefulWidget {
   final Future<void> Function()? onPauseForHearing;
   final Future<void> Function()? onTextDemand;
   final Future<void> Function(BuildContext)? onReturnToDraft;
+
+  /// Optional in-process prepared choice. There is no default/HTTP binding.
+  final ValueListenable<Object?>? narrowReview;
+  final void Function(InteractionNarrowReview)? onNarrowReviewDecision;
   @override
   State<TemporaryInteractionSheet> createState() =>
       _TemporaryInteractionSheetState();
@@ -427,6 +434,30 @@ class _TemporaryInteractionSheetState extends State<TemporaryInteractionSheet>
     super.dispose();
   }
 
+  InteractionNarrowReview? _validReview(Object? raw) {
+    if (!_editable ||
+        d.dirty ||
+        _confirmingClose ||
+        d.view!['sessionId'] != widget.sessionId ||
+        !mapEquals(d.view!['context'] as Map, widget.contextBinding)) {
+      return null;
+    }
+    final review = validatedNarrowReview(raw, d.view!);
+    return review == null ||
+            d._handledNarrowReviews.contains(review.key) ||
+            d._handledNarrowReviews.length >= 32
+        ? null
+        : review;
+  }
+
+  void _handleReview(InteractionNarrowReview shown, bool confirm) {
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    final current = _validReview(widget.narrowReview?.value);
+    if (current == null || current.key != shown.key) return;
+    setState(() => d._handledNarrowReviews.add(current.key));
+    if (confirm) widget.onNarrowReviewDecision?.call(current);
+  }
+
   @override
   Widget build(BuildContext context) {
     final fields = d.view?['program']['declaration']['fields'] as List? ?? [];
@@ -476,12 +507,44 @@ class _TemporaryInteractionSheetState extends State<TemporaryInteractionSheet>
               const Text('临时表单声明不代表模型理解已验证；此处仅可保存本地副本。未保存输入仅在本次运行内保留，关闭应用会丢失。'),
               if (d.message != null)
                 Text(d.message!, key: const Key('interaction-status')),
+              if (widget.narrowReview != null)
+                ValueListenableBuilder<Object?>(
+                  valueListenable: widget.narrowReview!,
+                  builder: (_, raw, _) {
+                    final review = _validReview(raw);
+                    if (review == null) return const SizedBox.shrink();
+                    return Column(
+                      key: const Key('interaction-narrow-review'),
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '保留：${review.retained.map((f) => f.label).join('、')}',
+                        ),
+                        Text(
+                          '移除：${review.removed.map((f) => f.label).join('、')}',
+                        ),
+                        const Text('只核对字段，不会自动修改或保存草稿。'),
+                        if (widget.onNarrowReviewDecision != null)
+                          TextButton(
+                            key: const Key('interaction-narrow-confirm'),
+                            onPressed: () => _handleReview(review, true),
+                            child: const Text('确认这些字段，交给宿主核验'),
+                          ),
+                        TextButton(
+                          key: const Key('interaction-narrow-decline'),
+                          onPressed: () => _handleReview(review, false),
+                          child: const Text('保留原表单'),
+                        ),
+                      ],
+                    );
+                  },
+                ),
               if (d.pending != null)
                 Text(
                   '待核对命令：${d.pending!['body']['commandId']}',
                   key: const Key('interaction-command'),
                 ),
-              for (final f in fields)
+              for (final (index, f) in fields.indexed)
                 Padding(
                   padding: const EdgeInsets.only(top: 14),
                   child: f['type'] == 'choice'
@@ -514,6 +577,13 @@ class _TemporaryInteractionSheetState extends State<TemporaryInteractionSheet>
                           readOnly: !_editable,
                           minLines: f['type'] == 'multiline' ? 3 : 1,
                           maxLines: f['type'] == 'multiline' ? 6 : 1,
+                          textInputAction: f['type'] == 'multiline'
+                              ? TextInputAction.newline
+                              : _editable &&
+                                    index + 1 < fields.length &&
+                                    fields[index + 1]['type'] != 'choice'
+                              ? TextInputAction.next
+                              : TextInputAction.done,
                           decoration: InputDecoration(
                             labelText: f['label'],
                             counterText:

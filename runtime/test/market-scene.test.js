@@ -50,3 +50,35 @@ test('HTTP cancel records an unseen request and blocks a delayed route without f
  const kept=await post('market-cancel',{requestId:'new-explicit-request'});assert.equal(kept.value.market.requests[1].status,'completed');assert.equal(kept.value.route.receipt.receiptId,receipt);
  }finally{await new Promise(r=>server.close(r));f.reopen();assert.equal(f.lab.state().market.requests[0].status,'cancelled');assert.equal(f.lab.state().market.requests[1].status,'completed');f.done();}
 });
+
+test('HTTP exact receipt lookup survives both history windows without affecting the current scene',async()=>{
+ let calls=0;
+ const f=fixture({executor:async()=>{calls++;return {path:['A','B','C'],hops:2};}});
+ const server=createSceneServer(f.lab);
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ const base='http://127.0.0.1:'+server.address().port;
+ const query=async(body,synthetic=true)=>{
+  const r=await fetch(base+'/scene/market-receipt-status',{method:'POST',
+   headers:{'Content-Type':'application/json',...(synthetic?{'X-Summon-Lab':'synthetic'}:{})},body:JSON.stringify(body)});
+  return {status:r.status,value:await r.json()};
+ };
+ try {
+  const input=entitled(f.lab),first=(await f.lab.requestRoute(input)).route.receipt;
+  for(let i=0;i<17;i++)await f.lab.requestRoute({...input,requestId:'other-'+i});
+  f.lab.selectCreature({creatureId:'work'});
+  const before=f.lab.state();
+  assert.equal(before.market.receiptWindow,8);
+  assert(!before.market.receipts.some(r=>r.requestId===input.requestId));
+  assert.equal(before.market.requests[0].status,'completed');
+  assert.deepEqual(await query(input),{status:200,value:{requestId:input.requestId,status:'completed',receipt:first}});
+  for(const wrong of [
+   {...input,instanceId:'other-maps'},
+   {...input,from:'B'},
+   {...input,requestId:'not-sent'},
+  ]) assert.deepEqual(await query(wrong),{status:200,value:{requestId:wrong.requestId,status:'unverified',receipt:null}});
+  assert.equal((await query({...input,ownerId:'another'})).status,400);
+  assert.equal((await query(input,false)).status,403);
+  assert.equal(calls,18);
+  assert.deepEqual(f.lab.state(),before);
+ }finally{await new Promise(r=>server.close(r));f.done();}
+});

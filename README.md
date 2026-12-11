@@ -1,6 +1,6 @@
 # cj.studio.summon · 唤起
 
-Runtime v0.1.1: [English release notes](CHANGELOG.md) and [UTF-8 excerpt validation and benchmark](docs/UTF8-EXCERPT-VALIDATION.md).
+Runtime v0.4.0 and Flutter prototype 0.19.0+19: [English release notes](CHANGELOG.md), [local runtime setup](runtime/README.md), and [Flutter setup and verification boundaries](app/README.md). This source release does not include signed mobile builds, real maps, or production deployment. An [exact market receipt lookup](docs/SYNTHETIC-CREATURE-MARKET.md#matching-receipts-after-a-lost-route-reply-v040) verifies a completed synthetic request outside the recent history window without running it again.
 
 **当前主线：** 生成式操作系统的入口是 AI 生物，而不是应用目录、固定服务菜单或聊天框。Flutter 默认首页现在只有有眼耳的替身动画，无按钮、文本框或隐藏点击区；业务/输入界面仅按需呈现，旧功能留在独立开发工作台。当前仍是单机 Node.js 微内核与有限确定性原型，尚无通用模型理解、视频语义或默认持续感知。互联网和各模型作为未来可组合的资源，不等于现在已接通。见 [最新产品纠正与下一切片](docs/GENERATIVE-EXPERIENCE.md)、[运行说明](runtime/README.md) 与 [子项目职责](docs/PROJECT-LAYOUT.md)。先单机跑通，不提前拆微服务或依赖ECM。
 

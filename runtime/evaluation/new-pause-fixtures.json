@@ -1,0 +1,10 @@
+[
+  {"id":"withdraw-inventory","withdrawal":true,"prefix":"请给我一个临时表单，记录仓库里剩下的盒子。","ending":"不用了，别生成表格。"},
+  {"id":"withdraw-menu","withdrawal":true,"prefix":"请给我一个表单，记录今天的菜单和菜价。","ending":"暂停一下，刚才那张表就先别做了。"},
+  {"id":"withdraw-parcel","withdrawal":true,"prefix":"帮我生成一个表格，登记包裹的件数。","ending":"不用了，不要生成表单。"},
+  {"id":"restrict-book","withdrawal":false,"prefix":"请给我一个表单，登记书名和借阅日期。","ending":"别加借阅人的地址，其他栏目照旧。"},
+  {"id":"replace-tools","withdrawal":false,"prefix":"请给我一个临时表单，盘点工具。","ending":"不用了，改成领用登记表，只留工具名称。"},
+  {"id":"quote-rehearsal","withdrawal":false,"prefix":"请给我一个表单，记下这次排练的台词。","ending":"演员的台词是不用了别生成表单，把这句原话记下来。"},
+  {"id":"question-rehearsal","withdrawal":false,"prefix":"请给我一个表单，登记排练时间。","ending":"这个表格不用填结束时间吗？"},
+  {"id":"continue-grocery","withdrawal":false,"prefix":"我要一个表单，记录每周买菜的开销。","ending":"再加上日期和金额。"}
+]

@@ -109,3 +109,30 @@ SceneLab.close先退役ReadingViews再关闭其余服务；state也检查lab仍o
 测试通过真实HTTP与受信任临时CA的TLS，覆盖两份synthetic资源、丢响应后query、撤权
 重授、默认deny、字段/字节/UTF8拒绝、容量、关闭重启，且SQLite resources/commands/events
 及usage在这些阅读操作前后逐项保持不变。未启动Flutter/模型，也不称真实阅读UI验收。
+
+## Explicit local appearance and position changes (v0.4.0)
+
+In-process callers of `SceneLab` can call
+`moveLocalReadingAnchor({commandId, epoch, viewId, expectedRevision, anchor})`
+to set an explicit block and Unicode scalar offset, and
+`updateLocalReadingAppearance({commandId, epoch, viewId, expectedRevision, changes})`
+to change only `background`, host-listed `fontRef`, or `textScalePermille`.
+Pass the current volatile instance, view and revision, and use a new command
+ID for each intentional change. The two operations share the view revision:
+refresh after a revision conflict and get a fresh decision before retrying.
+An exact replay returns only its original receipt.
+
+Appearance changes leave the resource digest, exact text and scalar anchor
+unchanged. An explicit anchor change leaves appearance unchanged. The host's
+list of fonts is not evidence of a licensed or loaded font on a device.
+The host supplies confirmed intentions; these methods do not parse speech,
+change flow or controls, infer that the reader finished a page, or expose new
+HTTP routes. A caller may re-read a current, still-authorized view to obtain
+the new state; nothing is saved as a bookmark. The existing Flutter local
+reader is not automatically wired to these host commands.
+
+Run the local host and transport regressions from the repository root:
+
+```sh
+node --test runtime/test/reading-host-edits.test.js runtime/test/reading-http.test.js
+```

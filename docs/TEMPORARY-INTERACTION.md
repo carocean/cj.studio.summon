@@ -64,3 +64,15 @@ Flutter按程序原字段顺序呈现text/multiline/choice，保存需显式动�
 新增LocalInteractionPlanner仅显式连接本机127.0.0.1，默认不启动/接入模型。听觉生成路由只接受实际ASR事件ID与当前context，不接受客户端文本/程序；配置后保留单条短时转写，模型前后重验授权/TTL/轮次，仅创建空草稿，不自动保存。开始生成即撤销旧规则回复音频缓存，新生成响应尚无语音。生产提示与研究提示不同，研究成绩不能直接宣称生产理解能力。
 
 全仓已跟踪Node最终325项：317通过、8可选跳过、0失败。听觉桥独立12/12覆盖断连、TTL、撤权、预取消、新轮次及在途旧语音拦截，无P1/P2。仍是本地单owner实验；未公开部署、未推送、未验证用户手机摄像头/麦克风。
+
+## Keyboard actions (v0.4.0)
+
+In an already-open temporary form, the keyboard shows Next after an editable
+single-line field immediately followed by another text field. It only moves
+focus; no draft update, save, or workflow is run. Multiline fields retain their
+newline action. A choice remains a separate control and the last single-line
+input is still Done, which is not Save. The form is not presented by default.
+
+The Flutter input-channel regression uses a synthetic generated form and checks
+focus, preservation of a two-line value, and zero host writes. Native Mandarin
+IME and hardware acceptance are separate.

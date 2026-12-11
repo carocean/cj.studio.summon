@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:characters/characters.dart';
 import 'package:crypto/crypto.dart';
 
 import 'interaction_contract.dart';
@@ -150,4 +151,53 @@ int readingScalarToUtf16(String text, int offset) {
     throw const FormatException('invalid_reading_anchor');
   }
   return String.fromCharCodes(text.runes.take(offset)).length;
+}
+
+/// Projects a canonical scalar anchor to the start of its display grapheme
+/// when it lands inside one. Only layout uses this offset, never source state.
+int readingCaretUtf16(String text, int scalarOffset) {
+  final raw = readingScalarToUtf16(text, scalarOffset);
+  var boundary = 0;
+  for (final cluster in text.characters) {
+    final next = boundary + cluster.length;
+    if (next > raw) return boundary;
+    boundary = next;
+  }
+  return boundary;
+}
+
+/// Display-only separator shared by the reader and its boundary mapping.
+const readingBlockSeparator = '\n\n';
+
+/// Translates a grapheme boundary in the renderer's joined UTF-16 text to
+/// its exact source block/scalar address. The two inserted newlines are not
+/// source; the gap interior is rejected. Block ends (including document end)
+/// are representable addresses, not proof that another page exists.
+({String blockId, int scalarOffset})? readingRenderedBoundary(
+  dynamic resource,
+  int joinedUtf16Offset,
+) {
+  if (joinedUtf16Offset < 0) return null;
+  final r = validatedReadingResource(resource);
+  if (r == null) return null;
+  var blockStart = 0;
+  for (final block in r['blocks'] as List) {
+    final text = block['text'] as String;
+    final local = joinedUtf16Offset - blockStart;
+    if (local < 0) return null; // Inside a synthetic inter-block separator.
+    if (local <= text.length) {
+      var utf16 = 0, scalar = 0;
+      for (final cluster in text.characters) {
+        if (utf16 == local) {
+          return (blockId: block['id'] as String, scalarOffset: scalar);
+        }
+        utf16 += cluster.length;
+        if (utf16 > local) return null;
+        scalar += cluster.runes.length;
+      }
+      return (blockId: block['id'] as String, scalarOffset: scalar);
+    }
+    blockStart += text.length + readingBlockSeparator.length;
+  }
+  return null;
 }

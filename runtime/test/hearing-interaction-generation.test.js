@@ -178,3 +178,24 @@ test('a new hearing turn is required if the prior draft closes during inference'
   assert.equal(f.scene.currentInteraction(),null);
  }finally{f.done();}
 });
+
+test('explicit final form withdrawal consumes the observation without invoking the planner',async()=>{
+ for(const text of ['别生成表单。','不用了','请给我一个临时表单，记一下读书心得。 不用了。','请给我一个表单单击一下读书新的不用了别生成表带','请 给 我 一个 表单 单击 一下 读书 新的 不用 了 别 生成 表带']){
+  const f=fixture();try{
+   f.text(text);const observation=await f.ingest();
+   const r=await f.bridge.generateInteraction(request(observation));
+   assert.deepEqual([r.kind,r.modelId,r.plannerInvoked,r.replayed,r.creation],['none',null,false,false,null],text);
+   assert.deepEqual(r.proposal,{kind:'none',reason:'没有生成新的表单。',authorityGranted:false,semanticsVerified:false});
+   assert.equal(f.scene.currentInteraction(),null);assert.equal(f.calls,0);
+   await assert.rejects(f.bridge.generateInteraction(request(observation)),{code:'interaction_generation_already_attempted'});
+  }finally{f.done();}
+ }
+});
+test('a restriction, quoted text, question or replacement request is not a final withdrawal',async()=>{
+ for(const text of ['请给我一个表单，不用填地址。','请给我一个表单“别生成表单”','不用了？','别生成表单？','请给我一个表单，不用了，改成记账表单','请给我一个表单，不用了别生成表带给我另一张表单','请给我一个表单，别生成表带']){
+  const f=fixture();try{
+   f.text(text);const r=await f.bridge.generateInteraction(request(await f.ingest()));
+   assert.equal(r.kind,'form',text);assert.equal(f.calls,1);
+  }finally{f.done();}
+ }
+});

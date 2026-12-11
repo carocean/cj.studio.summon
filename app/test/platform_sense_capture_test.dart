@@ -27,7 +27,7 @@ class _NoCamera extends CameraPlatform {
 
 class _Platform extends RecordPlatform {
   int creates = 0, cancels = 0, starts = 0, permissions = 0, disposals = 0;
-  int stops = 0, cancelFailures = 0;
+  int stops = 0, stopFailures = 0, cancelFailures = 0;
   bool permission = true;
   Completer<void>? enteredPermission,
       releasePermission,
@@ -63,6 +63,10 @@ class _Platform extends RecordPlatform {
     stops++;
     enteredStop?.complete();
     await releaseStop?.future;
+    if (stopFailures > 0) {
+      stopFailures--;
+      throw StateError('fixture_stop_failed');
+    }
     await cancel(id);
     return null;
   }
@@ -188,106 +192,109 @@ void main() {
     },
   );
 
-  for (final endsWithoutError in [false, true]) {
-    testWidgets(
-      'premature microphone ${endsWithoutError ? 'end' : 'error'} never submits partial audio',
-      (t) async {
-        final backend = SenseBackend()..candidate = null;
-        final sent = backend.senseMedia;
-        final captions = BoundMediaCaptions();
-        Future<void> settle() async {
-          for (var i = 0; i < 40; i++) {
-            await t.runAsync(
-              () => Future<void>.delayed(const Duration(milliseconds: 5)),
-            );
-            await t.pump(const Duration(milliseconds: 16));
-            if (find.byType(LinearProgressIndicator).evaluate().isEmpty &&
-                !t.binding.hasScheduledFrame) {
-              return;
-            }
-          }
-          fail(
-            'control remained busy: starts=${platform.starts} stops=${platform.stops}'
-            ' cancels=${platform.cancels} open=${platform.stream != null}',
+  for (final failure in ['stream error', 'stream end', 'stop error']) {
+    testWidgets('microphone $failure never submits partial audio', (t) async {
+      final backend = SenseBackend()..candidate = null;
+      final sent = backend.senseMedia;
+      final captions = BoundMediaCaptions();
+      Future<void> settle() async {
+        for (var i = 0; i < 40; i++) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
           );
+          await t.pump(const Duration(milliseconds: 16));
+          if (find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+              !t.binding.hasScheduledFrame) {
+            return;
+          }
         }
+        fail(
+          'control remained busy: starts=${platform.starts} stops=${platform.stops}'
+          ' cancels=${platform.cancels} open=${platform.stream != null}',
+        );
+      }
 
-        Future<void> press(String key) async {
-          final button = find.byKey(Key(key));
-          await t.ensureVisible(button);
-          await t.tap(button);
-          await t.pump();
-          await settle();
-        }
+      Future<void> press(String key) async {
+        final button = find.byKey(Key(key));
+        await t.ensureVisible(button);
+        await t.tap(button);
+        await t.pump();
+        await settle();
+      }
 
-        try {
-          await t.pumpWidget(
-            MaterialApp(
-              home: CreatureSenseSheet(
-                creatureId: 'companion',
-                creatureName: '小伴',
-                modality: 'hearing',
-                client: backend.client,
-                captions: captions,
-                voicePlayer: FakeVoicePlayer(),
-              ),
+      try {
+        await t.pumpWidget(
+          MaterialApp(
+            home: CreatureSenseSheet(
+              creatureId: 'companion',
+              creatureName: '小伴',
+              modality: 'hearing',
+              client: backend.client,
+              captions: captions,
+              voicePlayer: FakeVoicePlayer(),
             ),
-          );
-          await settle();
-          await press('bound-send-on-stop');
-          await press('bound-capture');
-          final errors = t.widgetList<Text>(
-            find.byKey(const Key('bound-error')),
-          );
-          expect(
-            platform.starts,
-            1,
-            reason: 'errors: ${errors.map((e) => e.data)}',
-          );
-          final mode = find.byKey(const Key('bound-send-on-stop'));
-          expect(t.widget<SwitchListTile>(mode).value, isTrue);
-          platform.stream!.add(Uint8List.fromList([11, 12]));
-          await t.pump();
-          if (endsWithoutError) {
+          ),
+        );
+        await settle();
+        await press('bound-send-on-stop');
+        await press('bound-capture');
+        final errors = t.widgetList<Text>(find.byKey(const Key('bound-error')));
+        expect(
+          platform.starts,
+          1,
+          reason: 'errors: ${errors.map((e) => e.data)}',
+        );
+        final mode = find.byKey(const Key('bound-send-on-stop'));
+        expect(t.widget<SwitchListTile>(mode).value, isTrue);
+        platform.stream!.add(Uint8List.fromList([11, 12]));
+        await t.pump();
+        switch (failure) {
+          case 'stream end':
             unawaited(platform.stream!.close());
-          } else {
+          case 'stream error':
             platform.stream!.addError(StateError('fixture_stream_failed'));
-          }
-          await settle();
-
-          await press('bound-capture');
-          expect(
-            sent,
-            isEmpty,
-            reason: 'incomplete WAV is not eligible for auto-send',
-          );
-          expect(find.byKey(const Key('bound-error')), findsOneWidget);
-          expect(find.byKey(const Key('bound-send')), findsNothing);
-          expect(captions.visible, isFalse);
-          expect(
-            t
-                .widget<SwitchListTile>(
-                  find.byKey(const Key('bound-send-on-stop')),
-                )
-                .value,
-            isFalse,
-          );
-
-          await press('bound-capture');
-          platform.stream!.add(Uint8List.fromList([51, 52]));
-          await t.pump();
-          await press('bound-capture');
-          expect(sent, isEmpty, reason: 'next round requires explicit send');
-          await press('bound-send');
-          expect(sent, hasLength(1));
-          expect(sent.single.sublist(44), [51, 52]);
-        } finally {
-          await t.pumpWidget(const SizedBox.shrink());
-          await settle();
-          captions.dispose();
+          case 'stop error':
+            platform.stopFailures = 1;
         }
-      },
-    );
+        await settle();
+
+        await press('bound-capture');
+        expect(
+          sent,
+          isEmpty,
+          reason: 'incomplete WAV is not eligible for auto-send',
+        );
+        expect(find.byKey(const Key('bound-error')), findsOneWidget);
+        expect(find.byKey(const Key('bound-send')), findsNothing);
+        expect(captions.visible, isFalse);
+        if (failure == 'stop error') {
+          expect(platform.stops, 1);
+          expect(platform.cancels, greaterThanOrEqualTo(1));
+          expect(platform.stream, isNull);
+        }
+        expect(
+          t
+              .widget<SwitchListTile>(
+                find.byKey(const Key('bound-send-on-stop')),
+              )
+              .value,
+          isFalse,
+        );
+
+        await press('bound-capture');
+        platform.stream!.add(Uint8List.fromList([51, 52]));
+        await t.pump();
+        await press('bound-capture');
+        expect(sent, isEmpty, reason: 'next round requires explicit send');
+        await press('bound-send');
+        expect(sent, hasLength(1));
+        expect(sent.single.sublist(44), [51, 52]);
+      } finally {
+        await t.pumpWidget(const SizedBox.shrink());
+        await settle();
+        captions.dispose();
+      }
+    });
   }
 
   test(
@@ -391,6 +398,48 @@ void main() {
           fail('PCM differs at byte $i');
         }
       }
+    },
+  );
+
+  test(
+    'native stop error cancels an open recorder before reporting failure',
+    () async {
+      await capture().startHearing();
+      await platform.emit([1, 2]);
+      platform.stopFailures = 1;
+      await expectLater(
+        capture().stopHearing(),
+        throwsA(_state('fixture_stop_failed')),
+      );
+      expect(platform.cancels, 1);
+      expect(platform.stream, isNull);
+      await capture().startHearing();
+      await platform.emit([31, 32]);
+      expect((await capture().stopHearing())!.bytes.sublist(44), [31, 32]);
+    },
+  );
+
+  test(
+    'stop error is preserved when best-effort native cancel fails',
+    () async {
+      await capture().startHearing();
+      await platform.emit([1, 2]);
+      platform.stopFailures = platform.cancelFailures = 1;
+      await expectLater(
+        capture().stopHearing(),
+        throwsA(_state('fixture_stop_failed')),
+      );
+      final rollbackAttempts = platform.cancels;
+      // Do not let a missing rollback leak a simulated error into tearDown.
+      platform.cancelFailures = 0;
+      expect(rollbackAttempts, 1);
+      await expectLater(
+        capture().stopHearing(),
+        throwsA(_state('audio_capture_failed_or_limit')),
+      );
+      await capture().startHearing();
+      await platform.emit([41, 42]);
+      expect((await capture().stopHearing())!.bytes.sublist(44), [41, 42]);
     },
   );
 

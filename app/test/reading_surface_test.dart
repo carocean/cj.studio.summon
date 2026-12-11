@@ -14,11 +14,12 @@ final fixtures = jsonDecode(
   File('test/fixtures/reading_vectors.json').readAsStringSync(),
 ) as Map<String, dynamic>;
 final vectors = fixtures['vectors'] as List;
-Widget app(Map v) => MaterialApp(
+Widget app(Map v, {String? coverTitle}) => MaterialApp(
   home: ReadingSurface(
     resource: copy(v['resource']),
     readingState: copy(v['state']),
     fontCapabilities: copy(v['capabilities']),
+    coverTitle: coverTitle,
   ),
 );
 int offset(Map v) {
@@ -83,6 +84,146 @@ void main() {
     }
     expect(readingScalarToUtf16('e\u0301', 1), 1);
     expect(() => readingScalarToUtf16('\ud800', 0), throwsFormatException);
+  });
+  testWidgets(
+    'actual compiled sparse excerpt keeps byte, scalar and caret units separate',
+    (t) async {
+      final fixture = jsonDecode(
+        File('test/fixtures/reading_excerpt_fidelity.json').readAsStringSync(),
+      ) as Map<String, dynamic>;
+      final resource = fixture['resource'];
+      final blocks = resource['blocks'] as List;
+      final exact = blocks.map((b) => b['text'] as String).join('\n\n');
+      expect(exact, '甲𠀀乙\uFE00\r\n丙\n\n丁');
+      for (final v in fixture['vectors']) {
+        final state = v['state'];
+        final anchor = copy(state['anchor']);
+        final blockId = anchor['blockId'];
+        final scalar = anchor['scalarOffset'] as int;
+        final String text = blocks.singleWhere(
+          (b) => b['id'] == blockId,
+        )['text'];
+        final range = (fixture['evidence']['ranges'] as List).singleWhere(
+          (r) => r['blockId'] == blockId,
+        );
+        final raw = readingScalarToUtf16(text, scalar);
+        expect(raw, v['utf16']);
+        expect(
+          range['startByte'] + utf8.encode(text.substring(0, raw)).length,
+          v['absoluteByte'],
+        );
+        expect(readingCaretUtf16(text, scalar), v['caret']);
+        if (blockId == 'first' && scalar == 2) {
+          expect(text.substring(raw).startsWith('乙'), isTrue);
+          expect(text.substring(scalar).startsWith('乙'), isFalse);
+        }
+        for (final s in [state, v['pink']]) {
+          final args = {
+            'resource': resource,
+            'state': s,
+            'capabilities': fixture['capabilities'],
+          };
+          final before = jsonEncode(args);
+          await t.pumpWidget(app(args));
+          await t.pumpAndSettle();
+          final span = t
+              .widget<RichText>(find.byKey(const Key('reading-text')))
+              .text;
+          expect(span.toPlainText(), exact);
+          expect(s['anchor'], anchor);
+          expect(jsonEncode(args), before);
+        }
+      }
+    },
+  );
+  testWidgets(
+    'opt-in cover opens the exact supplied anchor without inserting source text',
+    (t) async {
+      final v = copy(vectors[0]);
+      final state = copy(v['state']);
+      await t.pumpWidget(app(v, coverTitle: '合成封面'));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('reading-text')), findsNothing);
+      expect(find.text('合成封面'), findsOneWidget);
+      await t.tap(find.byKey(const Key('reading-open-cover')));
+      await t.pumpAndSettle();
+      visible(t, v);
+      final text = t
+          .widget<RichText>(find.byKey(const Key('reading-text')))
+          .text
+          .toPlainText();
+      expect(
+        text,
+        (v['resource']['blocks'] as List).map((b) => b['text']).join('\n\n'),
+      );
+      expect(v['state'], state);
+      final pink = copy(v);
+      pink['state']['revision']++;
+      pink['state']['presentation']['background'] = '#ffc0cb';
+      pink['state']['presentation']['textScalePermille'] = 1800;
+      await t.pumpWidget(app(pink, coverTitle: '合成封面'));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('reading-cover')), findsNothing);
+      visible(t, pink);
+      expect(pink['state']['anchor'], state['anchor']);
+    },
+  );
+  testWidgets(
+    'old cover callbacks cannot reveal a replacement or a hidden route',
+    (t) async {
+      final first = copy(vectors[0]), second = copy(vectors[1]);
+      const open = Key('reading-open-cover');
+      await t.pumpWidget(app(first, coverTitle: '同名封面'));
+      final obsolete = t.widget<FilledButton>(find.byKey(open)).onPressed!;
+      await t.pumpWidget(app(second, coverTitle: '同名封面'));
+      obsolete();
+      await t.pumpAndSettle();
+      expect(find.byKey(open), findsOneWidget);
+      final nav = t.state<NavigatorState>(find.byType(Navigator));
+      final hidden = t.widget<FilledButton>(find.byKey(open)).onPressed!;
+      nav.push(
+        MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text('另一个场景')),
+        ),
+      );
+      await t.pumpAndSettle();
+      hidden();
+      nav.pop();
+      await t.pumpAndSettle();
+      expect(find.byKey(open), findsOneWidget);
+      await t.tap(find.byKey(open));
+      await t.pumpAndSettle();
+      visible(t, second);
+    },
+  );
+  testWidgets('new excerpt opens at the original first block and scalar zero', (
+    t,
+  ) async {
+    final fixture = copy(
+      jsonDecode(
+        File('test/fixtures/reading_excerpt_fidelity.json').readAsStringSync(),
+      ),
+    );
+    final host = {
+      'resource': fixture['resource'],
+      'capabilities': fixture['capabilities'],
+      'state': fixture['vectors'][0]['state'],
+    };
+    expect(host['state']['anchor'], {'blockId': 'first', 'scalarOffset': 0});
+    await t.pumpWidget(app(host, coverTitle: '与源码无关的封面'));
+    await t.tap(find.byKey(const Key('reading-open-cover')));
+    await t.pumpAndSettle();
+    visible(t, host);
+    expect(find.text('与源码无关的封面'), findsNothing);
+    expect(host['state']['anchor'], {'blockId': 'first', 'scalarOffset': 0});
+  });
+  testWidgets('unsupported fonts leave cover and source unopened', (t) async {
+    final v = copy(vectors[0]);
+    v['state']['presentation']['fontRef'] = 'UnverifiedLishu';
+    await t.pumpWidget(app(v, coverTitle: '合成封面'));
+    expect(find.byKey(const Key('reading-cover')), findsNothing);
+    expect(find.byKey(const Key('reading-text')), findsNothing);
+    expect(find.byKey(const Key('reading-unsupported')), findsOneWidget);
   });
   test('closed data shapes, malicious source, invalid ranges and content replacement reject', () {
     final v = copy(vectors[0]), r = v['resource'], s = v['state'];
