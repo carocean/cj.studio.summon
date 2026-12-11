@@ -1,4 +1,5 @@
 import {parseSpokenRoute} from './spoken-route.js';
+import {explicitHearingFormWithdrawal} from './hearing-withdrawal.js';
 import {types} from 'node:util';
 import {validateVoiceWav} from './local-voice.js';
 import {LocalCreatureResponder,boundedCreatureReply} from './creature-response.js';
@@ -140,7 +141,7 @@ export class PerceptionSceneBridge {
   if(snapshot('frame',r.context).bytes!==snapshot('frame',event.frame).bytes)deny('sensory_context_changed');
   const suffix=digest('hearing-interaction-id',r.eventId).slice(7,55),commandId='hearing-create-'+suffix,sessionId='hearing-'+suffix;
   const previous=this.#scene.queryInteraction({commandId});
-  const response=(kind,creation,proposal=null,replayed=false,modelId=null)=>({schema:'hearing-interaction-generation.v1',eventId:r.eventId,context:r.context,kind,creation,...(proposal?{proposal}:{}),replayed,modelId,sourceTrust:'host-supplied-metadata',plannerInvoked:!replayed,speech:null,voiceAvailable:false});
+  const response=(kind,creation,proposal=null,replayed=false,modelId=null,plannerInvoked=!replayed)=>({schema:'hearing-interaction-generation.v1',eventId:r.eventId,context:r.context,kind,creation,...(proposal?{proposal}:{}),replayed,modelId,sourceTrust:'host-supplied-metadata',plannerInvoked,speech:null,voiceAvailable:false});
   // Query committed facts only, never create/read/reopen a historical draft.
   if(previous.status==='completed')return response('form',previous,null,true);
   if(!this.#planner)deny('interaction_planner_unavailable');
@@ -155,6 +156,10 @@ export class PerceptionSceneBridge {
   };
   const current=validate();
   if(cached.state!=='ready')deny('interaction_generation_already_attempted');
+  if(explicitHearingFormWithdrawal(cached.text)){
+   cached.state='none';cached.text=null;this.#replies.delete(r.eventId);
+   return response('none',null,{kind:'none',reason:'没有生成新的表单。',authorityGranted:false,semanticsVerified:false},false,null,false);
+  }
   if(this.#plannerBusy)deny('interaction_planner_busy');
   const hadOpenDraft=this.#scene.currentInteraction()!==null;
   cached.state='running';cached.abort=new AbortController();this.#replies.delete(r.eventId);
