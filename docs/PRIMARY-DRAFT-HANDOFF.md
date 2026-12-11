@@ -119,3 +119,32 @@ Web release成功。另显式执行真实Dart客户端→Node HTTP 1/1通过：r
 
 用户随后明确要求默认首页仅有拟人替身动画、没有任何常驻按钮。交接逻辑保留为按需面板，
 不能把本节基线中的历史菜单/入口按钮当作最终默认首页要求。首页改版需另行验证与真实截图。
+
+## Handoff read freshness and action confirmation (v0.4.0)
+
+The Flutter panel distinguishes an incomplete read from a write whose reply
+was lost. A list refresh that fails or finishes behind another route does not
+imply that anything was sent. The panel clears the stale scene so it cannot
+authorize a new action with outdated context and labels any retained handoff
+snapshot as last known. A pending write still requires reconciliation with the
+original handoff; a failed refresh does not clear that requirement.
+
+An exact, validated status or cancel reply is applied before the separate
+scene read. If the scene is unavailable, that receipt or cancellation remains
+visible but no fresh scene-dependent action can start. Queries do not send,
+continue or retry a handoff. Widget tests inject failed and delayed responses;
+the controlled Dart-to-Node check uses only synthetic draft fields on loopback.
+This does not verify an actual device, external business operation or account.
+
+### Leaving and returning before the response (v0.4.0)
+
+The on-demand Flutter handoff panel now observes route coverage while it
+happens, not just currentness when a reply arrives. A confirmation still
+waiting for its scene preflight is not sent after the user leaves and returns.
+If confirmation was already sent, navigating away does not cancel the server
+operation. The returned panel requires an explicit status check for the same
+handoff; a late response from the retired view cannot restore or resend it.
+
+The Home route widget tests cover both timing cases by holding either the
+preflight response or the confirmation reply until after return. The checks
+use synthetic data and do not establish behavior on a physical phone.

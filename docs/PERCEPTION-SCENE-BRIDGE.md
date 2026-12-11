@@ -172,3 +172,47 @@ Playback cache detail: natural playback completion does not itself erase the
 native temporary WAV. Stop, the next capture or leaving/disposal clears it;
 load failure also performs cleanup. Linux tests verify the owned temporary
 directory is mode 0700, not an untested universal platform permission guarantee.
+
+### Manual camera deadlines
+
+An unanswered camera-plugin capture request now leaves the capture page in a
+return-only state after 15 seconds. The app requests disposal of the current
+session once and does not reopen it automatically. A late result never reaches
+the scene or preview pipeline; its platform temporary file is cleaned up where
+supported. This is an app-side deadline for the picture request, not a native
+cancellation guarantee. The size probe before the bounded byte read and the
+size recheck after it have separate 15-second app-side deadlines. Either one
+closes the session and discards the candidate; late metadata cannot start a
+read or allow a preview. The bounded byte stream itself also has one 15-second
+deadline for both bytes and stream completion. Partial data never extends the
+deadline. The app cancels its subscription without waiting for the native
+producer to stop; it does not deliver an incomplete photo or run the final size
+probe on a timed-out stream. The normal path still requires deliberate send
+after preview.
+
+The Flutter camera-route tests use an injected session, fake time, and a
+synthetic temporary file. They do not verify native hardware timing or disposal.
+
+### Failed manual microphone stop
+
+If the recorder reports a native stop error, Summon discards the round and
+attempts to cancel the same recorder before allowing a later round. Bytes from
+the failed round cannot form a preview or an automatic submission. If the
+cancellation also fails, the original stop error is preserved and the old app
+subscription is detached. A later recording still requires explicit input.
+This is best-effort cleanup after an error; it is not proof that the platform
+stopped the physical microphone, and it does not bound a platform call that
+never resolves.
+
+The bound hearing-sheet test uses the locked recording plugin with an injected
+platform, checks that the failed stop closes the fixture recorder without
+another gesture, and confirms that only manually sent bytes from a new round
+reach the fixture backend. No real microphone is used.
+
+### Spoken route receipt playback
+
+Completing a stop or error cleanup from an older receipt view does not change
+the busy or result state of the current view. Changing the bound route context
+still invalidates the old request; playback requires an explicit new request.
+Two Flutter widget tests hold the old stop completion while a newer request is
+either pending or successful. They use no real audio output or route provider.

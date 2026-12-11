@@ -48,3 +48,16 @@
 完整Unicode与长ID组合测试发现聚合视图可超过64KiB，已修为有界展示窗口：focus最近1项计划、4条请求摘要，activePlan独立保留；任意请求仍可由focus-status精确查询。Scene的market回执历史投影为8项，但128请求摘要及当前路线完整保留，底层历史不删。最多16生物、最长emoji名称/个性、64字符ID、满市场账本、127/128专注账本及三表单同时可见的实测峰值63,790字节，不放宽核心C1上限。
 
 客户端未到达服务器的未知请求身份只保留在同一Home会话；关闭后重开sheet可恢复，不承诺App进程退出后的持久outbox。真机麦克风/扬声、真实LLM及公开托管仍未验证。
+
+## Exact status before scene refresh (v0.4.0)
+
+An explicit status query validates the original request ID and, for a saved
+plan, its exact creature, input and receipt. The panel reports that evidence
+immediately. If the separate scene read fails, the result remains confirmed
+but stale plan controls are withheld until the user refreshes. An invalid
+status does not clear the pending request; a query never retries a save.
+
+Widget tests use the on-demand Home route with a lost create reply, an exact
+saved or cancelled status, a failed scene read, and a mismatched request ID.
+The runtime HTTP regressions use isolated synthetic data. A receipt proves
+the plan was saved, not that the user followed it or that it worked on a phone.
